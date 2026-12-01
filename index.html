@@ -1374,7 +1374,7 @@ function rcpData(s) {
   const pays = (s.sale_payments || []).map(p => mName(p.method_id) + ': ' + fmt(p.amount));
   const thanks = g('footer') || bi('thanks'), lines = [];
   if (g('header')) lines.push(g('header'));
-  lines.push('🛍 Yagoda · «' + title + '»');
+  lines.push('🛍 ' + (g('brand') || 'yagoda.') + ' · «' + title + '»');
   if (addr) lines.push(addr);
   if (phone) lines.push('☎ ' + phone);
   lines.push(bi('check') + ' · ' + fmtT(s.sold_at));
@@ -1399,7 +1399,7 @@ function showReceipt(sid) {
   const hr = '<hr style="border:0;border-top:1px dashed #9ca3af;margin:10px 0">';
   const html = `<div id="rcp" style="background:#fff;border:1px dashed #9ca3af;border-radius:10px;padding:16px;font-size:13px;line-height:1.45;color:#111">
     <div style="text-align:center">${on('show_logo') ? `<img src="${RCP_LOGO}" alt="yagoda." style="width:72px;height:72px;border-radius:50%">` : ''}
-    <div style="font-weight:700;font-size:16px;margin-top:4px">yagoda.</div>
+    <div style="font-weight:700;font-size:16px;margin-top:4px">${esc(g('brand') || 'yagoda.')}</div>
     <div>«${esc(d.title)}»${d.addr ? '<br>' + esc(d.addr) : ''}${d.phone ? '<br>☎ ' + esc(d.phone) : ''}</div>
     ${g('header') ? `<div style="margin-top:4px;white-space:pre-wrap">${esc(g('header'))}</div>` : ''}</div>
     ${hr}
@@ -3926,6 +3926,7 @@ function rcCard() {
     <label>Настройки для</label><select onchange="S.rcScope=this.value;setRules()"><option value="" ${sc ? '' : 'selected'}>Общие (для всех бутиков)</option>${S.shops.map(x => `<option value="${x.id}" ${sc === x.id ? 'selected' : ''}>Только «${esc(x.name)}»</option>`).join('')}</select>
     <small class="muted">${sc ? 'Пустое поле берётся из общих настроек. Заполните то, что у этого бутика отличается.' : 'Это значения по умолчанию. Для каждого бутика можно задать своё: выберите бутик выше.'}</small>
     ${lang}
+    ${t('brand', 'Бренд крупно сверху', 'yagoda.')}
     ${t('title', 'Название бутика на чеке', sc ? '' : 'по умолчанию — название бутика')}
     ${t('addr', 'Адрес', 'г. Караганда, ТД «Абзал», бутик №113')}
     ${t('phone', 'Телефон', '+7 ...')}
@@ -4059,7 +4060,7 @@ document.addEventListener('keydown', e => {
   }, true);
 })();
 try { document.documentElement.classList.toggle('dark', localStorage.getItem('btq_theme') === 'dark'); } catch (e) {}
-const APP_VER = 86;
+const APP_VER = 87;
 // проверка версии: если на сайте sw.js новее, чем эта страница, — один раз открываем страницу по адресу с номером версии (обход старой копии в CDN)
 try { fetch('sw.js?t=' + Date.now(), {cache: 'no-store'}).then(r => r.text()).then(t => {
   const m = /boutique-v(\d+)/.exec(t), v = m ? +m[1] : 0, k = 'btq_verjump_' + v;
