@@ -1039,7 +1039,7 @@ T.today = async () => {
   const hl = S.holds.filter(h => ids.includes(h.shop) && !h.bookingId && h.until && h.until <= addDays(t0, 1)).length; add(hl, 'броней истекают сегодня-завтра', "go('holds')", true);
   add(bkMine().filter(bkSoon).length, 'платных броней заканчиваются в ближайшие 2 часа', "go('holds')", true);
   add(bkMine().filter(bkRemindDue).length, 'клиентам пора напомнить о платной брони', "go('holds')", true);
-  add(S.products.filter(p => p.active && !p.needs_price && isLow(p)).length, 'моделей с малым остатком', "S.lowOnly=true;go('stock')", true);
+  add(S.products.filter(p => p.active && !p.needs_price && isLow(p)).length, 'моделей почти закончились', "S.lowOnly=true;go('stock')", true);
   if (isOwner()) {
     add(S.profiles.filter(x => !x.role).length, 'новых сотрудников ждут роли', "S.st='staff';go('set')");
     let lb = ''; try { lb = localStorage.getItem('btq_last_backup') || ''; } catch (e) {}
@@ -1467,7 +1467,7 @@ async function cancelSale(id) {
 T.stock = () => {
   const tot = {}; Object.entries(S.stock).forEach(([k, v]) => { const sh = k.split('|')[0]; tot[sh] = (tot[sh] || 0) + v; });
   $('#view').innerHTML = `<div class="card"><p class="muted" style="margin:0 0 8px">${S.shops.map(s => `${esc(s.name)}: <b>${tot[s.id] || 0}</b> шт`).join(' · ')}</p>
-  <button class="ghost" style="margin:8px 0 0" onclick="S.lowOnly=!S.lowOnly;T.stock()">${S.lowOnly ? '✓ ' : ''}❗ Только мало (≤ ${ruleNum('low_stock', 2)} шт)</button>
+  <button class="ghost" style="margin:8px 0 0" onclick="S.lowOnly=!S.lowOnly;T.stock()">${S.lowOnly ? '✓ ' : ''}❗ Почти закончились (≤ ${ruleNum('low_stock', 2)} шт на модель)</button>
   ${searchBoxHtml('stock', '🔍 Поиск по остаткам')}</div><div id="res"></div>`;
   stockList('');
 };
@@ -3230,7 +3230,8 @@ function prodLive(p) {
   const last = Math.max(+new Date(p.created_at || 0), +new Date(a.last_sale_at || 0), +new Date(a.last_recv_at || 0));
   return (Date.now() - last) / 864e5 <= days;
 }
-const isLow = p => { const lim = ruleNum('low_stock', 2); return (S.vOf[p.id] || []).some(v => S.shops.some(s => { const n = rawStockOf(s.id, v.id); return n > 0 && n <= lim; })); };
+// «мало» = у модели осталось всего (все размеры, все бутики) не больше порога, но не ноль
+const isLow = p => { const lim = ruleNum('low_stock', 2); let n = 0; (S.vOf[p.id] || []).forEach(v => S.shops.forEach(s => { n += Math.max(0, rawStockOf(s.id, v.id)); })); return n > 0 && n <= lim; };
 
 // ----- перераспределение продажи -----
 function reassignForm(sid) {
@@ -3904,7 +3905,7 @@ function setRules() {
     ${b('require_checkin', 'Продавец может продавать только после отметки выхода на смену (по умолчанию выключено)')}
     ${n('archive_days', 'Архив: скрывать товар без остатка и движения, дней', '', '60')}
     ${n('dead_days', 'Неликвид: без продаж и поступлений, дней', '', '60')}
-    ${n('low_stock', 'Низкий остаток: не более, шт', '', '2')}
+    ${n('low_stock', '«Почти закончились»: всего у модели не более, шт', '', '2')}
     ${n('online_stuck_days', 'Онлайн-заказ без движения дольше, дней (подсветить красным)', '', '5')}
     ${n('seller_cancel_minutes', 'Продавец может сам отменить свою продажу в течение, минут', '0 — запретить (отменяет только тот, у кого есть право). После окна — только через возврат', '0')}
     ${n('hold_days', 'Срок брони по умолчанию, дней', '', '1')}
@@ -4083,7 +4084,7 @@ document.addEventListener('keydown', e => {
   }, true);
 })();
 try { document.documentElement.classList.toggle('dark', localStorage.getItem('btq_theme') === 'dark'); } catch (e) {}
-const APP_VER = 95;
+const APP_VER = 96;
 // проверка версии: если на сайте sw.js новее, чем эта страница, — один раз открываем страницу по адресу с номером версии (обход старой копии в CDN)
 try { fetch('sw.js?t=' + Date.now(), {cache: 'no-store'}).then(r => r.text()).then(t => {
   const m = /boutique-v(\d+)/.exec(t), v = m ? +m[1] : 0, k = 'btq_verjump_' + v;
