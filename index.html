@@ -2099,7 +2099,7 @@ function lblPrint() {
 function prodForm(id) {
   const p = id ? S.pBy[id] : {name: '', color: '', retail_price: '', category_id: '', active: true}, vs = id ? S.vOf[id] || [] : [];
   const immOn = !id && can('receive'), inBatch = immOn && S.tab === 'recv';
-  const prW = can('enter_cost') ? `<div id="p_pr_w"><label>Прайс, ₸ <small class="muted">(без цены товар не продаётся)</small></label><input id="ppr" inputmode="decimal" value="${p.retail_price}" oninput="this.dataset.touched=this.value?1:''"><div id="p_prh" class="muted" style="font-size:12px;margin-top:2px"></div></div>` : '';
+  const prW = can('enter_cost') ? `<div id="p_pr_w"><label>Прайс, ₸ <small class="muted">(без цены не продаётся)</small></label><input id="ppr" inputmode="decimal" value="${p.retail_price}" oninput="this.dataset.touched=this.value?1:''"><div id="p_prh" class="muted" style="font-size:12px;margin-top:2px"></div></div>` : '';
   modal(`<h3>${id ? 'Товар #' + esc(p.code) : 'Новый товар'}</h3>
   <label>Название *</label><input id="pn" value="${esc(p.name)}" placeholder="Например: Блузка">
   <div class="two">
@@ -2116,13 +2116,18 @@ function prodForm(id) {
   : !can('receive') ? '' : `<div class="card" style="background:var(--soft0);margin-top:12px;border:1px solid var(--line)">
     <label class="chk" style="margin:0"><input id="p_imm" type="checkbox" checked onchange="$('#p_imm_box').style.display=this.checked?'block':'none';pPrMove(this.checked)"> <b>${inBatch ? '📦 Добавить в партию прихода' : '📦 Сразу поставить на приход'}</b></label>
     <div id="p_imm_box" style="margin-top:10px">
-      ${inBatch ? '<p class="muted" style="margin:0">Бутик и карго берутся из формы партии. Приход оформится кнопкой «Оприходовать».</p>' : `<label>Бутик</label><select id="p_shop">${shopOpts(multiShop() ? '' : myShopIds()[0])}</select>`}
-      ${S.supOk ? `<label>Поставщик</label><select id="p_sup" onchange="$('#p_supn').style.display = this.value === '__new' ? 'block' : 'none'"><option value="">— не указан —</option>${(S.sup || []).map(z => `<option value="${z.id}" ${z.id === (S.rc || {}).sup ? 'selected' : ''}>${esc(z.name)}</option>`).join('')}<option value="__new">➕ Новый поставщик…</option></select><input id="p_supn" placeholder="Название нового поставщика" style="display:none;margin-top:6px">` : ''}
-      ${can('enter_cost') ? `<div class="two">
-        <div><label>Закуп за 1 шт, ₸</label><input id="p_cost" inputmode="decimal" placeholder="0" oninput="pSuggest()"></div>
-        ${inBatch ? '<div></div>' : '<div><label>Карго за 1 шт, ₸</label><input id="p_cargo" inputmode="decimal" placeholder="0" oninput="pSuggest()"></div>'}
-      </div>
-      <div id="p_pr_imm">${immOn ? prW : ''}</div>` : '<p class="muted">Закупку внесёт владелец позже.</p>'}
+      ${inBatch ? '<p class="muted" style="margin:0 0 4px">Бутик и карго берутся из формы партии. Приход оформится кнопкой «Оприходовать».</p>' : ''}
+      ${(() => {
+        const G = n => `display:grid;grid-template-columns:repeat(${n},minmax(0,1fr));gap:10px`;
+        const shopC = inBatch ? '' : `<div><label>Бутик</label><select id="p_shop">${shopOpts(multiShop() ? '' : myShopIds()[0])}</select></div>`;
+        const supC = S.supOk ? `<div><label>Поставщик</label><select id="p_sup" onchange="$('#p_supn').style.display = this.value === '__new' ? 'block' : 'none'"><option value="">— не указан —</option>${(S.sup || []).map(z => `<option value="${z.id}" ${z.id === (S.rc || {}).sup ? 'selected' : ''}>${esc(z.name)}</option>`).join('')}<option value="__new">➕ Новый поставщик…</option></select><input id="p_supn" placeholder="Название нового поставщика" style="display:none;margin-top:6px"></div>` : '';
+        const costC = `<div><label>Закуп за 1 шт, ₸</label><input id="p_cost" inputmode="decimal" placeholder="0" oninput="pSuggest()"></div>`;
+        const cargoC = inBatch ? '' : `<div><label>Карго за 1 шт, ₸</label><input id="p_cargo" inputmode="decimal" placeholder="0" oninput="pSuggest()"></div>`;
+        const prC = `<div id="p_pr_imm">${immOn ? prW : ''}</div>`;
+        if (!can('enter_cost')) return `<div style="${G(inBatch ? 1 : 2)}">${shopC}${supC}</div><p class="muted">Закупку внесёт владелец позже.</p>`;
+        if (inBatch) return `<div style="${G(S.supOk ? 3 : 2)}">${supC}${costC}${prC}</div>`;
+        return `<div style="${G(S.supOk ? 2 : 1)}">${shopC}${supC}</div><div style="${G(3)}">${costC}${cargoC}${prC}</div>`;
+      })()}
       <label>Количество по размерам</label>
       <div id="p_sz_grid" class="grid"><p class="muted" style="grid-column:1/-1;margin:0">Укажите размеры выше</p></div>
     </div>
@@ -4072,7 +4077,7 @@ document.addEventListener('keydown', e => {
   }, true);
 })();
 try { document.documentElement.classList.toggle('dark', localStorage.getItem('btq_theme') === 'dark'); } catch (e) {}
-const APP_VER = 91;
+const APP_VER = 92;
 // проверка версии: если на сайте sw.js новее, чем эта страница, — один раз открываем страницу по адресу с номером версии (обход старой копии в CDN)
 try { fetch('sw.js?t=' + Date.now(), {cache: 'no-store'}).then(r => r.text()).then(t => {
   const m = /boutique-v(\d+)/.exec(t), v = m ? +m[1] : 0, k = 'btq_verjump_' + v;
