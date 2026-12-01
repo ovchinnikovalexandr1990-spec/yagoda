@@ -1503,6 +1503,7 @@ async function submitMove() {
 T.recv = async () => {
   const r = S.rc ??= {shop: multiShop() ? '' : (myShopIds()[0] || S.shops[0].id), date: today(), cargoMode: 'unit', cargo: '', note: '', groups: []};
   if (!Array.isArray(r.groups)) r.groups = [];
+  if (!r.groups.length && r.date !== today()) r.date = today();   // пустая партия — дата всегда сегодняшняя
   r.cargoMode = 'unit';   // карго вносится только за 1 шт: так поставку удобно вносить частями
   await loadSuppliers();
   $('#view').innerHTML = `<div id="pqb">${pqHtml()}</div>${lastRecvHtml()}<div class="card"><div id="rcbn">${shopBanner(r.shop, 'ПРИХОД В')}</div><div class="two"><div><label>Бутик</label><select onchange="S.rc.shop=this.value;saveDrafts();$('#rcbn').innerHTML=shopBanner(this.value,'ПРИХОД В')">${shopOpts(r.shop)}</select></div>
@@ -1625,10 +1626,14 @@ async function loadRecvHistory() {
   box.innerHTML = groups.map((g, gi) => {
     const b0 = g[0], tot = g.reduce((a, b) => a + b.qty_in, 0), free = g.filter(b => b.qty_left === b.qty_in).length, doc = g.find(b => b.doc_id);
     return `<div class="card" style="border:1px solid var(--line);margin:8px 0"><div class="flex"><div class="grow"><b>${(b0.received_at || '').split('-').reverse().join('.')}</b> · <span class="badge" style="background:${shopColor(b0.shop_id)};color:#fff">${esc(shopName(b0.shop_id))}</span>${b0.supplier_id && supName(b0.supplier_id) ? ' <span class="badge" style="background:var(--info-bg);color:var(--text2)">🏭 ' + esc(supName(b0.supplier_id)) + '</span>' : ''}
-      <div class="muted">${tot} шт · ${g.length} ${g.length === 1 ? 'позиция' : 'поз.'}${free < g.length ? ' · часть уже продана' : ''}</div></div>${doc ? `<button class="ghost" style="margin:0" onclick="docView('${doc.doc_id}')">📎</button>` : ''}</div>
+      <div class="muted">${tot} шт · ${g.length} ${g.length === 1 ? 'позиция' : 'поз.'}${free < g.length ? ' · часть уже продана' : ''}</div></div><button class="ghost" style="margin:0 6px 0 0" onclick="rcHistLabels(${gi})">🔖 Ценники</button>${doc ? `<button class="ghost" style="margin:0" onclick="docView('${doc.doc_id}')">📎</button>` : ''}</div>
       ${can('fix_receipt') && free && g.length > 1 ? `<div class="flex" style="margin-top:6px">${multiShop() ? `<button class="ghost" style="margin:0" onclick="batchMoveAll(${gi})">↔ Весь приход в другой бутик</button>` : ''}<button class="ghost danger" style="margin:0" onclick="batchCancelAll(${gi})">⛔ Отменить весь приход</button></div>` : ''}
       <details style="margin-top:6px"><summary class="muted">Показать позиции (${g.length})</summary>${g.map(rowHtml).join('')}</details></div>`;
   }).join('') || '<p class="muted">Приходов нет</p>';
+}
+function rcHistLabels(gi) {
+  const g = (S.rcGroups || [])[gi]; if (!g) return;
+  labelsOpen(g.map(b => ({vid: b.variant_id, qty: b.qty_in})));
 }
 function batchMoveAll(gi) {
   const g = (S.rcGroups || [])[gi]; if (!g) return;
@@ -4085,7 +4090,7 @@ document.addEventListener('keydown', e => {
   }, true);
 })();
 try { document.documentElement.classList.toggle('dark', localStorage.getItem('btq_theme') === 'dark'); } catch (e) {}
-const APP_VER = 97;
+const APP_VER = 98;
 // проверка версии: если на сайте sw.js новее, чем эта страница, — один раз открываем страницу по адресу с номером версии (обход старой копии в CDN)
 try { fetch('sw.js?t=' + Date.now(), {cache: 'no-store'}).then(r => r.text()).then(t => {
   const m = /boutique-v(\d+)/.exec(t), v = m ? +m[1] : 0, k = 'btq_verjump_' + v;
