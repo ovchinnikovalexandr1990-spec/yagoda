@@ -2038,7 +2038,7 @@ function labelsOpen(list) {
   const R = S.cfg.rules || {}, sz = +R.label_w_mm > 0 && +R.label_h_mm > 0 ? R.label_w_mm + '×' + R.label_h_mm + ' мм' : 'стандартный';
   modal(`<h3 class="noprint">🔖 Ценники</h3><div class="noprint"><p class="muted">Штрихкод у каждого размера свой. Размер этикетки: <b>${sz}</b> (меняется в Настройках → Правила). Ниже — по одному образцу на размер; печататься будет столько стикеров, сколько указано.</p>
   <div class="flex" style="flex-wrap:wrap"><button class="ghost" style="margin:0" onclick="lblSet('init')">Как в приходе</button><button class="ghost" style="margin:0" onclick="lblSet(1)">По 1</button><button class="ghost" style="margin:0" onclick="lblSet(0)">Обнулить</button></div>
-  <p class="muted" style="margin:10px 0 0">🖨 Принтер Honeywell: после кнопки «Печать» нажмите <b>Ctrl+Shift+P</b> (или внизу окна «Печатать с помощью системного диалогового окна») → выберите Honeywell → «Печать».</p>
+  <label>Поворот при печати <small class="muted">(только для этого компьютера)</small></label><select onchange="lblSetRot(this.value)">${[[1, 'Бумага из настроек принтера (Honeywell)'], [0, 'Без поворота'], [90, 'Повернуть на 90°'], [270, 'Повернуть на 270°'], [180, 'Повернуть на 180°']].map(([v, t]) => `<option value="${v}" ${lblRot() === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
   <div id="lblbox"></div></div><div id="lblp" class="lblp"></div><button class="btn noprint" onclick="lblPrint()">🖨 Печать <span id="lblsum"></span></button>`);
   lblRender();
 }
@@ -2047,7 +2047,7 @@ function lblSet(v) {
   lblRender();
 }
 function lblQty(i, d) { const x = S.lbl[i]; x.qty = Math.max(0, Math.min(500, x.qty + d)); lblRender(); }
-function lblRot() { return 0; try { const r = +localStorage.getItem('btq_lblrot') || 0; return [0, 1, 90, 180, 270].includes(r) && +(S.cfg.rules || {}).label_w_mm > 0 ? r : 0; } catch (e) { return 0; } }
+function lblRot() { try { const r = +localStorage.getItem('btq_lblrot') || 0; return [0, 1, 90, 180, 270].includes(r) && +(S.cfg.rules || {}).label_w_mm > 0 ? r : 0; } catch (e) { return 0; } }
 function lblSetRot(v) { try { localStorage.setItem('btq_lblrot', v); } catch (e) {} lblRender(); }
 function lblCss() {
   const R = S.cfg.rules || {}, w = +R.label_w_mm, h = +R.label_h_mm;
@@ -4077,7 +4077,7 @@ document.addEventListener('keydown', e => {
   }, true);
 })();
 try { document.documentElement.classList.toggle('dark', localStorage.getItem('btq_theme') === 'dark'); } catch (e) {}
-const APP_VER = 94;
+const APP_VER = 93;
 // проверка версии: если на сайте sw.js новее, чем эта страница, — один раз открываем страницу по адресу с номером версии (обход старой копии в CDN)
 try { fetch('sw.js?t=' + Date.now(), {cache: 'no-store'}).then(r => r.text()).then(t => {
   const m = /boutique-v(\d+)/.exec(t), v = m ? +m[1] : 0, k = 'btq_verjump_' + v;
