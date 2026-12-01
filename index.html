@@ -953,10 +953,10 @@ function openSizes(pid, mode) {
     const exGrp = ((S.rc && S.rc.groups) || []).find(g => g.pid === pid);
     const defCost = exGrp ? exGrp.cost : ((S.rcLast || {})[pid] || '');
     const lc = (S.lastCost || {})[pid];
-    body = `${can('enter_cost') ? `<label>Закупочная цена за 1 шт., ₸</label>
-    <input id="rcost" inputmode="decimal" placeholder="${lc ? 'В прошлый раз: ' + lc.cost : 'Например: 8500'}" value="${esc(defCost)}" oninput="$('#rch').innerHTML=costHint('${pid}',this.value)"><div id="rch" style="margin-top:4px;font-size:13px">${costHint(pid, defCost)}</div>` : '<p class="muted">💡 Закупку внесёт владелец позже.</p>'}
-    ${can('enter_cost') ? `<label>Цена продажи, ₸ <small class="muted">(можно изменить)</small></label>
-    <input id="rprice" inputmode="decimal" placeholder="${p.needs_price ? 'Цена ещё не задана' : ''}" value="${exGrp && exGrp.price ? esc(exGrp.price) : (p.needs_price ? '' : esc(p.retail_price))}">` : ''}
+    body = `${can('enter_cost') ? `<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div><label>Закупка за 1 шт., ₸</label>
+    <input id="rcost" inputmode="decimal" placeholder="${lc ? 'В прошлый раз: ' + lc.cost : 'Например: 8500'}" value="${esc(defCost)}" oninput="$('#rch').innerHTML=costHint('${pid}',this.value)"><div id="rch" style="margin-top:4px;font-size:13px">${costHint(pid, defCost)}</div></div>
+    <div><label>Цена продажи, ₸</label>
+    <input id="rprice" inputmode="decimal" placeholder="${p.needs_price ? 'Цена ещё не задана' : ''}" value="${exGrp && exGrp.price ? esc(exGrp.price) : (p.needs_price ? '' : esc(p.retail_price))}"></div></div>` : '<p class="muted">💡 Закупку внесёт владелец позже.</p>'}
     <label>Количество по размерам</label>
     <div class="grid">${vs.map(v => {
       const defQ = exGrp && exGrp.qtys[v.id] !== undefined ? exGrp.qtys[v.id] : 1;
@@ -1502,8 +1502,8 @@ T.recv = async () => {
   <div><label>Дата</label><input type="date" value="${r.date}" onchange="S.rc.date=this.value;saveDrafts()"></div></div>
   ${S.supOk ? `<div class="flex" style="align-items:flex-end;margin-top:2px"><div class="grow">${supSelect()}</div>${isOwner() || can('view_cost') ? '<button class="ghost" style="margin:0 0 0 0" onclick="supOpen()">🏭 Поставщики</button>' : ''}</div>
   <label>📎 Накладная поставщика <small class="muted">(фото или PDF, видит только владелец)</small></label><input type="file" accept="image/*,application/pdf" multiple onchange="docPick(this)"><div id="rcdocs"></div>` : ''}
-  ${can('edit_products') ? `<button class="btn" style="margin:10px 0 0" onclick="prodForm()">➕ Новая модель (товар, которого ещё нет)</button>` : '<p class="muted" style="margin:8px 0 0">Товара ещё нет в базе? Попросите владельца выдать доступ на заведение товаров.</p>'}
-  <button class="ghost" style="margin:8px 0 0" onclick="impOpen()">📥 Загрузить приход из Excel</button>
+  <div style="display:grid;grid-template-columns:${can('edit_products') ? '1fr 1fr' : '1fr'};gap:10px;margin-top:10px;align-items:stretch">${can('edit_products') ? `<button class="btn" style="margin:0" onclick="prodForm()">➕ Новая модель</button>` : '<p class="muted" style="margin:0">Товара ещё нет в базе? Попросите владельца выдать доступ на заведение товаров.</p>'}
+  <button class="ghost" style="margin:0" onclick="impOpen()">📥 Приход из Excel</button></div>
   ${searchBoxHtml('recv', '🔍 Найти товар, который уже есть — докинуть приход')}</div>
 
   <div class="card"><b>📦 Партия прихода</b>
@@ -1514,10 +1514,10 @@ T.recv = async () => {
       <div class="flex"><div class="grow"><b>${esc(p.name || '?')}</b> <small class="muted">#${esc(p.code || '')}</small></div>
       <button class="ghost" style="margin:0 6px 0 0;padding:6px 10px" onclick="rcLabels(${gi})">🔖 Печать</button>
       <button class="ghost danger" style="margin:0;padding:6px 10px" onclick="S.rc.groups.splice(${gi},1);saveDrafts();T.recv()">✕</button></div>
-      ${can('enter_cost') ? `<label>Закупочная цена за 1 шт., ₸</label>
-      <input inputmode="decimal" value="${g.cost || ''}" oninput="S.rc.groups[${gi}].cost=num(this.value);saveDrafts();recvSum();$('#ch${gi}').innerHTML=costHint('${g.pid}',this.value)"><div id="ch${gi}" style="margin-top:4px;font-size:13px">${costHint(g.pid, g.cost)}</div>
-      <label>Цена продажи, ₸</label>
-      <input inputmode="decimal" value="${g.price !== undefined && g.price !== '' ? esc(g.price) : (p.needs_price ? '' : esc(p.retail_price))}" placeholder="${p.needs_price ? 'Цена ещё не задана' : ''}" oninput="S.rc.groups[${gi}].price=num(this.value);saveDrafts()">` : ''}
+      ${can('enter_cost') ? `<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div><label>Закупка за 1 шт., ₸</label>
+      <input inputmode="decimal" value="${g.cost || ''}" oninput="S.rc.groups[${gi}].cost=num(this.value);saveDrafts();recvSum();$('#ch${gi}').innerHTML=costHint('${g.pid}',this.value)"><div id="ch${gi}" style="margin-top:4px;font-size:13px">${costHint(g.pid, g.cost)}</div></div>
+      <div><label>Цена продажи, ₸</label>
+      <input inputmode="decimal" value="${g.price !== undefined && g.price !== '' ? esc(g.price) : (p.needs_price ? '' : esc(p.retail_price))}" placeholder="${p.needs_price ? 'Цена ещё не задана' : ''}" oninput="S.rc.groups[${gi}].price=num(this.value);saveDrafts()"></div></div>` : ''}
       <div class="grid">${vs.map(v => {
         const defQ = g.qtys[v.id] ?? 0;
         return `<div class="sz"><b>${esc(v.size)}</b>${qtySelectHtml(`rcg_${gi}_${v.id}`, defQ, 200, `S.rc.groups[${gi}].qtys['${v.id}']=parseInt(this.value)||0;saveDrafts();recvSum()`)}</div>`;
@@ -1526,9 +1526,9 @@ T.recv = async () => {
   }).join('')}
 
   ${can('enter_cost') ? '' : '<p class="muted" style="margin-top:12px">💡 Закупочные цены и карго внесёт владелец позже. Приход пометится «без закупки».</p>'}
-  ${can('enter_cost') ? `<label style="margin-top:14px">Карго за 1 шт, ₸ <small class="muted">(одно на все модели этой поставки)</small></label>
-  <input inputmode="decimal" value="${esc(r.cargo)}" placeholder="0" oninput="S.rc.cargo=this.value;saveDrafts();recvSum()">` : ''}
-  <label>Комментарий</label><input value="${esc(r.note)}" oninput="S.rc.note=this.value;saveDrafts()">
+  <div style="display:grid;grid-template-columns:${can('enter_cost') ? '1fr 1fr' : '1fr'};gap:10px;margin-top:8px">${can('enter_cost') ? `<div><label>Карго за 1 шт, ₸ <small class="muted">(на всю поставку)</small></label>
+  <input inputmode="decimal" value="${esc(r.cargo)}" placeholder="0" oninput="S.rc.cargo=this.value;saveDrafts();recvSum()"></div>` : ''}
+  <div><label>Комментарий</label><input value="${esc(r.note)}" oninput="S.rc.note=this.value;saveDrafts()"></div></div>
   <p id="rsum" class="muted" style="margin-top:10px"></p>
   <button id="submit-recv-btn" class="btn grn" onclick="submitRecv()">✓ Оприходовать</button></div>
 
@@ -4072,7 +4072,7 @@ document.addEventListener('keydown', e => {
   }, true);
 })();
 try { document.documentElement.classList.toggle('dark', localStorage.getItem('btq_theme') === 'dark'); } catch (e) {}
-const APP_VER = 90;
+const APP_VER = 91;
 // проверка версии: если на сайте sw.js новее, чем эта страница, — один раз открываем страницу по адресу с номером версии (обход старой копии в CDN)
 try { fetch('sw.js?t=' + Date.now(), {cache: 'no-store'}).then(r => r.text()).then(t => {
   const m = /boutique-v(\d+)/.exec(t), v = m ? +m[1] : 0, k = 'btq_verjump_' + v;
