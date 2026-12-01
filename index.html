@@ -885,8 +885,14 @@ function beep(ok = true) {
   try { _actx = _actx || new (window.AudioContext || window.webkitAudioContext)(); const o = _actx.createOscillator(), g = _actx.createGain();
     o.frequency.value = ok ? 880 : 220; g.gain.value = 0.15; o.connect(g); g.connect(_actx.destination); o.start(); o.stop(_actx.currentTime + (ok ? 0.09 : 0.25)); } catch (e) {}
 }
+// сканер при русской раскладке печатает «ы» вместо S, «чд» вместо XL и т.п. — переводим обратно
+function bcFix(c) {
+  const k = String(c || '').trim().toLowerCase(); if (S.bcMap[k] || S.products.some(p => String(p.code).toLowerCase() === k)) return k;
+  const RU = 'йцукенгшщзхъфывапролджэячсмитьбюё', EN = "qwertyuiop[]asdfghjkl;'zxcvbnm,.`";
+  return [...k].map(ch => { const i = RU.indexOf(ch); return i < 0 ? ch : EN[i]; }).join('');
+}
 function scanAddSale(code) {
-  const vid = S.bcMap[String(code || '').trim().toLowerCase()];
+  const vid = S.bcMap[bcFix(code)];
   if (!vid) return {ok: false, msg: 'Код не найден: ' + code};
   const v = S.vBy[vid], p = S.pBy[v.product_id], sh = saleShop();
   if (p.needs_price) return {ok: false, msg: 'Товар ждёт цены: ' + vname(v)};
@@ -923,7 +929,7 @@ function openScanner(mode) {
 function scanDone() { closeModal(); if (S.tab === 'sale') T.sale(); }
 
 function scanCode(txt, mode) {
-  const code = String(txt || '').trim(); if (!code) return false;
+  const code = bcFix(txt); if (!code) return false;
   const vid = S.bcMap[code.toLowerCase()];
   if (vid) {
     const v = S.vBy[vid], p = S.pBy[v.product_id];
@@ -938,7 +944,7 @@ function scanCode(txt, mode) {
 }
 function scanEnter(el, mode) {
   if (mode === 'prod') return;
-  const code = el.value.trim(); if (!code || !(S.bcMap[code.toLowerCase()] || S.products.some(p => String(p.code).toLowerCase() === code.toLowerCase()))) return;
+  const code = bcFix(el.value); if (!code || !(S.bcMap[code.toLowerCase()] || S.products.some(p => String(p.code).toLowerCase() === code.toLowerCase()))) return;
   el.value = ''; psearchD.cancel(); scanCode(code, mode); psearch('', mode);
 }
 const saleShop = () => canOther() ? S.sale.shop : S.me.shop_id;
@@ -4077,7 +4083,7 @@ document.addEventListener('keydown', e => {
   }, true);
 })();
 try { document.documentElement.classList.toggle('dark', localStorage.getItem('btq_theme') === 'dark'); } catch (e) {}
-const APP_VER = 93;
+const APP_VER = 95;
 // проверка версии: если на сайте sw.js новее, чем эта страница, — один раз открываем страницу по адресу с номером версии (обход старой копии в CDN)
 try { fetch('sw.js?t=' + Date.now(), {cache: 'no-store'}).then(r => r.text()).then(t => {
   const m = /boutique-v(\d+)/.exec(t), v = m ? +m[1] : 0, k = 'btq_verjump_' + v;
