@@ -519,7 +519,7 @@ function loginView(msg) {
   <label>Логин</label><input id="lg" autocapitalize="none" autocomplete="username">
   <label>PIN-код</label><input id="pn" type="password" inputmode="numeric" autocomplete="current-password">
   <button class="btn" onclick="doLogin()">Войти</button>${msg ? `<p class="err">${esc(msg)}</p>` : ''}
-  <a class="link" onclick="firstRun()">Первый запуск: создать владельца</a></div></div>`;
+  ${location.hash === '#setup' ? '<a class="link" onclick="firstRun()">Первый запуск: создать владельца</a>' : ''}</div></div>`;   // ссылка только по адресу …/#setup; регистрацию посторонних всё равно закрывает сервер
 }
 async function doLogin() {
   const {error} = await sb.auth.signInWithPassword({email: mail($('#lg').value), password: $('#pn').value});
@@ -2549,6 +2549,7 @@ async function saveStaff(id) {
       const login = $('#sl').value.trim(), pin = $('#sp').value.trim();
       if (!login) throw new Error('Введите логин');
       if (pin.length < 6) throw new Error('PIN: минимум 6 символов');
+      await q(sb.rpc('invite_staff', {p_login: mail(login).split('@')[0]}));   // сервер пускает регистрацию только по приглашению владельца
       const c2 = supabase.createClient(SB_URL, SB_KEY, {auth: {persistSession: false, autoRefreshToken: false, detectSessionInUrl: false, storageKey: 'sb2'}});
       const {data, error} = await c2.auth.signUp({email: mail(login), password: pin, options: {data: {full_name: f.full_name}}});
       if (error) throw error;
@@ -4058,7 +4059,7 @@ document.addEventListener('keydown', e => {
   }, true);
 })();
 try { document.documentElement.classList.toggle('dark', localStorage.getItem('btq_theme') === 'dark'); } catch (e) {}
-const APP_VER = 85;
+const APP_VER = 86;
 // проверка версии: если на сайте sw.js новее, чем эта страница, — один раз открываем страницу по адресу с номером версии (обход старой копии в CDN)
 try { fetch('sw.js?t=' + Date.now(), {cache: 'no-store'}).then(r => r.text()).then(t => {
   const m = /boutique-v(\d+)/.exec(t), v = m ? +m[1] : 0, k = 'btq_verjump_' + v;
