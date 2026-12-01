@@ -1100,6 +1100,7 @@ T.sale = () => {
     <button id="submit-sale-btn" class="btn grn" style="margin:0;width:auto;min-width:210px" onclick="submitSale()">✓ Провести продажу</button></div>
     <div class="kbdhint">Ctrl+Enter — провести · F2 — поиск · F4 — оплата</div></div>`;
   updTotals();
+  if (S.saleNew && $('#res')) psearch('', 'sale');   // фильтр «Новинки» включён — сразу показываем их списком
   if (window.matchMedia && matchMedia('(min-width:1000px)').matches && $('#qs')) { try { $('#qs').focus(); } catch (e) {} }
 };
 
@@ -1952,8 +1953,8 @@ async function lastReceipt() {
 }
 function newHtml() {
   const n = S.products.filter(isUnseenNew).length; if (!n && !S.saleNew) return '';
-  return `<div class="card" style="border-left:4px solid #16a34a"><div class="flex"><div class="grow"><b>✨ Новинки: ${S.saleNew ? S.products.filter(isNewProd).length : n}</b><div class="muted">Готовы к продаже, цены уже стоят.</div></div>
-  <button class="ghost" style="margin:0" onclick="S.saleNew=!S.saleNew;T.sale()">${S.saleNew ? '✕ Показать всё' : 'Показать'}</button>
+  return `<div class="card" style="border-left:4px solid #16a34a"><div class="flex"><div class="grow"><b>✨ Новинки: ${S.saleNew ? S.products.filter(isNewProd).length : n}</b><div class="muted">${S.saleNew ? 'Список новинок — ниже, под поиском.' : 'Готовы к продаже, цены уже стоят. «Понятно» — убрать плашку.'}</div></div>
+  <button class="ghost" style="margin:0" onclick="S.saleNew=!S.saleNew;T.sale();if(S.saleNew&&$('#res'))$('#res').scrollIntoView({behavior:'smooth',block:'start'})">${S.saleNew ? '✕ Скрыть список' : '👀 Показать новинки'}</button>
   <button class="ghost" style="margin:0 0 0 6px" onclick="newAck()">👌 Понятно</button></div></div>`;
 }
 const markupFor = catId => { const R = S.cfg.rules || {}, c = (R.markup_cat || {})[catId]; return c !== undefined && c !== null && c !== '' ? +c : +R.markup_pct || 0; };
@@ -4084,7 +4085,7 @@ document.addEventListener('keydown', e => {
   }, true);
 })();
 try { document.documentElement.classList.toggle('dark', localStorage.getItem('btq_theme') === 'dark'); } catch (e) {}
-const APP_VER = 96;
+const APP_VER = 97;
 // проверка версии: если на сайте sw.js новее, чем эта страница, — один раз открываем страницу по адресу с номером версии (обход старой копии в CDN)
 try { fetch('sw.js?t=' + Date.now(), {cache: 'no-store'}).then(r => r.text()).then(t => {
   const m = /boutique-v(\d+)/.exec(t), v = m ? +m[1] : 0, k = 'btq_verjump_' + v;
