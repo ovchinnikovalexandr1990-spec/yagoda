@@ -1608,7 +1608,7 @@ async function submitRecv() {
 
 async function loadRecvHistory() {
   const box = $('#rc-hist'); if (!box) return;
-  const rows = (await q(sb.rpc('recent_batches', {p_limit: 200}))).filter(b => !['Перемещение', 'Инвентаризация'].includes(b.note || ''));
+  const rows = (await q(sb.rpc('recent_batches', {p_limit: 1000}))).filter(b => !['Перемещение', 'Инвентаризация'].includes(b.note || ''));
   S.lastBatches = rows;
   const gm = new Map();
   rows.forEach(b => { const k = [b.shop_id, b.supplier_id || '', String(b.created_at || '').slice(0, 16)].join('|'); if (!gm.has(k)) gm.set(k, []); gm.get(k).push(b); });
@@ -4090,7 +4090,7 @@ document.addEventListener('keydown', e => {
   }, true);
 })();
 try { document.documentElement.classList.toggle('dark', localStorage.getItem('btq_theme') === 'dark'); } catch (e) {}
-const APP_VER = 98;
+const APP_VER = 99;
 // проверка версии: если на сайте sw.js новее, чем эта страница, — один раз открываем страницу по адресу с номером версии (обход старой копии в CDN)
 try { fetch('sw.js?t=' + Date.now(), {cache: 'no-store'}).then(r => r.text()).then(t => {
   const m = /boutique-v(\d+)/.exec(t), v = m ? +m[1] : 0, k = 'btq_verjump_' + v;
