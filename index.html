@@ -955,6 +955,8 @@ function openSizes(pid, mode) {
     const lc = (S.lastCost || {})[pid];
     body = `${can('enter_cost') ? `<label>Закупочная цена за 1 шт., ₸</label>
     <input id="rcost" inputmode="decimal" placeholder="${lc ? 'В прошлый раз: ' + lc.cost : 'Например: 8500'}" value="${esc(defCost)}" oninput="$('#rch').innerHTML=costHint('${pid}',this.value)"><div id="rch" style="margin-top:4px;font-size:13px">${costHint(pid, defCost)}</div>` : '<p class="muted">💡 Закупку внесёт владелец позже.</p>'}
+    ${can('enter_cost') ? `<label>Цена продажи, ₸ <small class="muted">(можно изменить)</small></label>
+    <input id="rprice" inputmode="decimal" placeholder="${p.needs_price ? 'Цена ещё не задана' : ''}" value="${exGrp && exGrp.price ? esc(exGrp.price) : (p.needs_price ? '' : esc(p.retail_price))}">` : ''}
     <label>Количество по размерам</label>
     <div class="grid">${vs.map(v => {
       const defQ = exGrp && exGrp.qtys[v.id] !== undefined ? exGrp.qtys[v.id] : 1;
@@ -1513,7 +1515,9 @@ T.recv = async () => {
       <button class="ghost" style="margin:0 6px 0 0;padding:6px 10px" onclick="rcLabels(${gi})">🔖 Печать</button>
       <button class="ghost danger" style="margin:0;padding:6px 10px" onclick="S.rc.groups.splice(${gi},1);saveDrafts();T.recv()">✕</button></div>
       ${can('enter_cost') ? `<label>Закупочная цена за 1 шт., ₸</label>
-      <input inputmode="decimal" value="${g.cost || ''}" oninput="S.rc.groups[${gi}].cost=num(this.value);saveDrafts();recvSum();$('#ch${gi}').innerHTML=costHint('${g.pid}',this.value)"><div id="ch${gi}" style="margin-top:4px;font-size:13px">${costHint(g.pid, g.cost)}</div>` : ''}
+      <input inputmode="decimal" value="${g.cost || ''}" oninput="S.rc.groups[${gi}].cost=num(this.value);saveDrafts();recvSum();$('#ch${gi}').innerHTML=costHint('${g.pid}',this.value)"><div id="ch${gi}" style="margin-top:4px;font-size:13px">${costHint(g.pid, g.cost)}</div>
+      <label>Цена продажи, ₸</label>
+      <input inputmode="decimal" value="${g.price !== undefined && g.price !== '' ? esc(g.price) : (p.needs_price ? '' : esc(p.retail_price))}" placeholder="${p.needs_price ? 'Цена ещё не задана' : ''}" oninput="S.rc.groups[${gi}].price=num(this.value);saveDrafts()">` : ''}
       <div class="grid">${vs.map(v => {
         const defQ = g.qtys[v.id] ?? 0;
         return `<div class="sz"><b>${esc(v.size)}</b>${qtySelectHtml(`rcg_${gi}_${v.id}`, defQ, 200, `S.rc.groups[${gi}].qtys['${v.id}']=parseInt(this.value)||0;saveDrafts();recvSum()`)}</div>`;
@@ -1535,6 +1539,7 @@ T.recv = async () => {
 
 function recvAdd(pid) {
   const cost = can('enter_cost') && $('#rcost') ? num($('#rcost').value) : 0;
+  const price = can('enter_cost') && $('#rprice') ? num($('#rprice').value) : 0;
   (S.rcLast ??= {})[pid] = cost || '';
   const qtys = {}; let tot = 0;
   (S.vOf[pid] || []).forEach(v => {
@@ -1543,7 +1548,7 @@ function recvAdd(pid) {
   });
   if (!tot) return toast('Выберите количество', true);
   const r = S.rc, ex = r.groups.find(g => g.pid === pid);
-  if (ex) { ex.cost = cost; ex.qtys = qtys; } else r.groups.push({pid, cost, qtys});
+  if (ex) { ex.cost = cost; ex.price = price; ex.qtys = qtys; } else r.groups.push({pid, cost, price, qtys});
   saveDrafts(); closeModal(); T.recv();
 }
 
@@ -1579,6 +1584,10 @@ async function submitRecv() {
       unit_cost: c.cost, unit_cargo: unitCargo, received_at: r.date, note: r.note || null, supplier_id: r.sup || null, doc_id: docId
     }));
     await q(sb.rpc('receive_stock', {p_rows: rows}));
+    if (can('enter_cost')) for (const g of (r.groups || [])) {
+      const pr = Number(g.price) || 0, pp = S.pBy[g.pid];
+      if (pr > 0 && pp && (pr !== +pp.retail_price || pp.needs_price)) { await q(sb.from('products').update({retail_price: pr, needs_price: false}).eq('id', g.pid)); pp.retail_price = pr; pp.needs_price = false; }
+    }
     S.rcDocs = []; S.rcDocId = null;
     S.lastRecv = {shopId: r.shop, models: (r.groups || []).filter(g => Object.values(g.qtys || {}).some(n => parseInt(n) > 0)).length, qty: totalQty, list: flat.map(x => ({vid: x.vid, qty: x.qty}))};
     const noCost = can('enter_cost') ? flat.filter(c => !(c.cost > 0)).length : 0;
@@ -4060,7 +4069,7 @@ document.addEventListener('keydown', e => {
   }, true);
 })();
 try { document.documentElement.classList.toggle('dark', localStorage.getItem('btq_theme') === 'dark'); } catch (e) {}
-const APP_VER = 87;
+const APP_VER = 88;
 // проверка версии: если на сайте sw.js новее, чем эта страница, — один раз открываем страницу по адресу с номером версии (обход старой копии в CDN)
 try { fetch('sw.js?t=' + Date.now(), {cache: 'no-store'}).then(r => r.text()).then(t => {
   const m = /boutique-v(\d+)/.exec(t), v = m ? +m[1] : 0, k = 'btq_verjump_' + v;
