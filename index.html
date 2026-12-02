@@ -959,15 +959,18 @@ function openSizes(pid, mode) {
     const exGrp = ((S.rc && S.rc.groups) || []).find(g => g.pid === pid);
     const defCost = exGrp ? exGrp.cost : ((S.rcLast || {})[pid] || '');
     const lc = (S.lastCost || {})[pid];
+    // товар уже приходил — по умолчанию 0 шт, чтобы случайно не оприходовать лишние размеры
+    const wasRecv = !!lc || vs.some(v => S.shops.some(s => rawStockOf(s.id, v.id) > 0));
     body = `${can('enter_cost') ? `<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div><label>Закупка за 1 шт., ₸</label>
     <input id="rcost" inputmode="decimal" placeholder="${lc ? 'В прошлый раз: ' + lc.cost : 'Например: 8500'}" value="${esc(defCost)}" oninput="$('#rch').innerHTML=costHint('${pid}',this.value)"><div id="rch" style="margin-top:4px;font-size:13px">${costHint(pid, defCost)}</div></div>
     <div><label>Цена продажи, ₸</label>
     <input id="rprice" inputmode="decimal" placeholder="${p.needs_price ? 'Цена ещё не задана' : ''}" value="${exGrp && exGrp.price ? esc(exGrp.price) : (p.needs_price ? '' : esc(p.retail_price))}"></div></div>` : '<p class="muted">💡 Закупку внесёт владелец позже.</p>'}
     <label>Количество по размерам</label>
     <div class="grid">${vs.map(v => {
-      const defQ = exGrp && exGrp.qtys[v.id] !== undefined ? exGrp.qtys[v.id] : 1;
+      const defQ = exGrp && exGrp.qtys[v.id] !== undefined ? exGrp.qtys[v.id] : (wasRecv ? 0 : 1);
       return `<div class="sz"><b>${esc(v.size)}</b>${qtySelectHtml('rq' + v.id, defQ, 200)}</div>`;
     }).join('')}</div>
+    ${can('edit_products') ? `<div class="flex" style="gap:8px;margin-top:4px"><input id="rnsz" class="grow" placeholder="Нет нужного размера? Впишите, например 4XL" onkeydown="if(event.key==='Enter')recvAddSize('${pid}')"><button class="ghost" style="margin:0;white-space:nowrap" onclick="recvAddSize('${pid}')">➕ Размер</button></div>` : ''}
     <button class="btn" onclick="recvAdd('${pid}')">Добавить модель в приход</button>`;
   } else {
     const sh = mode === 'sale' ? saleShop() : S.mv.from, other = S.shops.filter(s => s.id !== sh);
@@ -1545,6 +1548,25 @@ T.recv = async () => {
   loadLastCost().then(() => (S.rc.groups || []).forEach((g, gi) => { const e = $('#ch' + gi); if (e) e.innerHTML = costHint(g.pid, g.cost); }));
 };
 
+async function recvAddSize(pid) {
+  const inp = $('#rnsz'); if (!inp) return;
+  const want = inp.value.split(',').map(x => x.trim().toUpperCase()).filter(Boolean); if (!want.length) return toast('Впишите размер', true);
+  const have = (S.vOf[pid] || []).map(v => v.size.toUpperCase()), add = want.filter((x, i) => !have.includes(x) && want.indexOf(x) === i);
+  if (!add.length) return toast('Такой размер уже есть', true);
+  // запоминаем то, что уже введено в окне
+  const keep = {cost: $('#rcost') ? $('#rcost').value : null, price: $('#rprice') ? $('#rprice').value : null, q: {}};
+  (S.vOf[pid] || []).forEach(v => { const e = $('#rq' + v.id); if (e) keep.q[v.id] = e.value; });
+  await run(async () => {
+    await q(sb.from('variants').insert(add.map(size => ({product_id: pid, size}))));
+    await loadCatalog();
+    openSizes(pid, 'recv');
+    if (keep.cost !== null && $('#rcost')) $('#rcost').value = keep.cost;
+    if (keep.price !== null && $('#rprice')) $('#rprice').value = keep.price;
+    Object.entries(keep.q).forEach(([vid, val]) => { const e = $('#rq' + vid); if (e) e.value = val; });
+    (S.vOf[pid] || []).filter(v => add.includes(v.size.toUpperCase())).forEach(v => { const e = $('#rq' + v.id); if (e) e.value = '1'; });
+    toast('✓ Размер добавлен: ' + add.join(', '));
+  });
+}
 function recvAdd(pid) {
   const cost = can('enter_cost') && $('#rcost') ? num($('#rcost').value) : 0;
   const price = can('enter_cost') && $('#rprice') ? num($('#rprice').value) : 0;
@@ -4090,7 +4112,7 @@ document.addEventListener('keydown', e => {
   }, true);
 })();
 try { document.documentElement.classList.toggle('dark', localStorage.getItem('btq_theme') === 'dark'); } catch (e) {}
-const APP_VER = 99;
+const APP_VER = 100;
 // проверка версии: если на сайте sw.js новее, чем эта страница, — один раз открываем страницу по адресу с номером версии (обход старой копии в CDN)
 try { fetch('sw.js?t=' + Date.now(), {cache: 'no-store'}).then(r => r.text()).then(t => {
   const m = /boutique-v(\d+)/.exec(t), v = m ? +m[1] : 0, k = 'btq_verjump_' + v;
