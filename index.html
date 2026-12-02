@@ -2248,8 +2248,34 @@ async function saveProd(id) {
   });
 }
 
+// что затронет удаление: приходы (остаток, закупка) и история движений (продажи, перемещения, списания)
+async function delInfo(vids) {
+  const [rows, si, ti, sa] = await Promise.all([
+    q(sb.from('batches').select('variant_id,shop_id,qty_in,qty_left,unit_cost,received_at,supplier_id,note').in('variant_id', vids)),
+    q(sb.from('sale_items').select('variant_id').in('variant_id', vids)),
+    q(sb.from('transfer_items').select('variant_id').in('variant_id', vids)),
+    q(sb.from('stock_adjustments').select('variant_id').in('variant_id', vids))]);
+  return {rows: rows || [], sales: (si || []).length, hist: (si || []).length + (ti || []).length + (sa || []).length,
+    left: (rows || []).reduce((a, b) => a + (+b.qty_left || 0), 0), cin: (rows || []).reduce((a, b) => a + (+b.qty_in || 0), 0)};
+}
+function delRowsHtml(info) {
+  return '<div style="margin:8px 0">' + info.rows.map(b => `<div class="item"><b>${esc(vname(S.vBy[b.variant_id]))}</b><div class="muted">${dmy(b.received_at)} · ${esc(shopName(b.shop_id))}${b.supplier_id && supName(b.supplier_id) ? ' · ' + esc(supName(b.supplier_id)) : ''} · пришло ${b.qty_in} шт, сейчас в наличии <b>${b.qty_left} шт</b>${b.unit_cost != null ? ' · закупка ' + fmt(b.unit_cost) : ''}</div></div>`).join('') + '</div>';
+}
 async function delVariant(vid, pid) {
-  if (!confirm('Удалить размер?')) return;
+  const v = S.vBy[vid] || {}; let info = null;
+  await run(async () => { info = await delInfo([vid]); }); if (!info) return;
+  const back = `<button class="ghost" onclick="prodForm('${pid}')">← Не удалять</button>`;
+  if (info.hist) return modal(`<h3>⛔ Размер ${esc(v.size)} удалить нельзя</h3>
+    <p>По нему уже есть ${info.sales ? 'продажи' : 'движения'} (${info.hist} зап.). Если удалить, испортятся чеки и отчёты.</p>
+    <p class="muted">Размера нет в наличии — просто оставьте его: с остатком 0 он не показывается в продаже. Вещь потерялась или брак — нажмите «❌ Списать» у товара.</p>${back}`);
+  if (!info.rows.length) { if (confirm('Удалить размер ' + v.size + '? По нему нет ни прихода, ни продаж.')) delVariantDo(vid, pid); return; }
+  modal(`<h3>⚠️ Удалить размер ${esc(v.size)}?</h3>
+    <p>Вместе с размером <b>удалится его приход</b>:</p>${delRowsHtml(info)}
+    <p class="warn"><b>Будет стёрто ${info.left} шт из наличия.</b> Вернуть нельзя — только оприходовать заново.</p>
+    <p class="muted">Удаляйте, только если размер внесён по ошибке. Если он просто распродан — не удаляйте.</p>
+    <button class="btn danger" style="background:var(--err-bg2);color:var(--err-tx);border:1px solid var(--err-ln)" onclick="delVariantDo('${vid}','${pid}')">Да, удалить размер и приход (${info.left} шт)</button>${back}`);
+}
+async function delVariantDo(vid, pid) {
   await run(async () => {
     await q(sb.from('batches').delete().eq('variant_id', vid));
     await q(sb.from('variants').delete().eq('id', vid));
@@ -2258,7 +2284,20 @@ async function delVariant(vid, pid) {
 }
 
 async function delProd(pid) {
-  if (!confirm('Удалить товар?')) return;
+  const p = S.pBy[pid] || {}, vids = (S.vOf[pid] || []).map(v => v.id); let info = {rows: [], hist: 0, left: 0};
+  if (vids.length) { info = null; await run(async () => { info = await delInfo(vids); }); if (!info) return; }
+  const back = `<button class="ghost" onclick="prodForm('${pid}')">← Не удалять</button>`, red = 'background:var(--err-bg2);color:var(--err-tx);border:1px solid var(--err-ln)';
+  if (info.hist) return modal(`<h3>🗄 Товар #${esc(p.code)} удалить полностью нельзя</h3>
+    <p>По нему уже есть ${info.sales ? 'продажи' : 'движения'} (${info.hist} зап.) — они должны остаться в чеках и отчётах.</p>
+    <p>Можно <b>убрать в архив</b>: товар пропадёт из продажи и поиска${info.left ? `, а остаток <b>${info.left} шт</b> спишется` : ''}.</p>${info.rows.length ? delRowsHtml(info) : ''}
+    <button class="btn danger" style="${red}" onclick="delProdDo('${pid}')">Убрать в архив${info.left ? ' и списать ' + info.left + ' шт' : ''}</button>${back}`);
+  if (!info.rows.length) { if (confirm('Удалить товар «' + p.name + '»? По нему нет ни прихода, ни продаж.')) delProdDo(pid); return; }
+  modal(`<h3>⚠️ Удалить товар #${esc(p.code)}?</h3><p><b>${esc(p.name)}</b>${p.color ? ' · ' + esc(p.color) : ''}</p>
+    <p>Вместе с товаром <b>удалятся все его приходы</b> (${info.rows.length} зап.):</p>${delRowsHtml(info)}
+    <p class="warn"><b>Будет стёрто ${info.left} шт из наличия.</b> Вернуть нельзя — только завести и оприходовать заново.</p>
+    <button class="btn danger" style="${red}" onclick="delProdDo('${pid}')">Да, удалить товар и приход (${info.left} шт)</button>${back}`);
+}
+async function delProdDo(pid) {
   await run(async () => {
     const vs = S.vOf[pid] || [], vids = vs.map(v => v.id);
     let viaRpc = false;
@@ -4112,7 +4151,7 @@ document.addEventListener('keydown', e => {
   }, true);
 })();
 try { document.documentElement.classList.toggle('dark', localStorage.getItem('btq_theme') === 'dark'); } catch (e) {}
-const APP_VER = 100;
+const APP_VER = 101;
 // проверка версии: если на сайте sw.js новее, чем эта страница, — один раз открываем страницу по адресу с номером версии (обход старой копии в CDN)
 try { fetch('sw.js?t=' + Date.now(), {cache: 'no-store'}).then(r => r.text()).then(t => {
   const m = /boutique-v(\d+)/.exec(t), v = m ? +m[1] : 0, k = 'btq_verjump_' + v;
