@@ -824,6 +824,8 @@ function go(t) {
 
 function findProducts(t, includeInactive, mode, limit = 40) {
   t = (t || '').trim().toLowerCase();
+  // отсканирован штрихкод (код-размер, в т.ч. в русской раскладке) — во всех разделах сразу находим эту модель
+  if (t) { const bv = S.bcMap[bcFix(t)], bp = bv && S.vBy[bv] && S.pBy[S.vBy[bv].product_id]; if (bp && (includeInactive || bp.active)) return [bp]; }
   let r = S.products.filter(p => includeInactive || p.active);
   if (mode && mode !== 'prod') {
     if (S.saleCat) r = r.filter(p => p.category_id === S.saleCat);
@@ -4151,7 +4153,7 @@ document.addEventListener('keydown', e => {
   }, true);
 })();
 try { document.documentElement.classList.toggle('dark', localStorage.getItem('btq_theme') === 'dark'); } catch (e) {}
-const APP_VER = 101;
+const APP_VER = 102;
 // проверка версии: если на сайте sw.js новее, чем эта страница, — один раз открываем страницу по адресу с номером версии (обход старой копии в CDN)
 try { fetch('sw.js?t=' + Date.now(), {cache: 'no-store'}).then(r => r.text()).then(t => {
   const m = /boutique-v(\d+)/.exec(t), v = m ? +m[1] : 0, k = 'btq_verjump_' + v;
