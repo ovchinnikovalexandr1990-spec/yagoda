@@ -1405,17 +1405,12 @@ function rcpData(s) {
   if (on('show_instagram')) lines.push('📷 Instagram: ' + igName, igUrl);
   return {g, on, bi, items, disc, c, igName, igUrl, title, addr, phone, pays, thanks, txt: lines.join('\n')};
 }
-// печать чека на ленту: страница ровно по длине чека, иначе принтер тянет ленту на весь «лист» драйвера
-function rcpPaper() { try { return +localStorage.getItem('btq_rcpw') === 80 ? 80 : 58; } catch (e) { return 58; } }
+// печать чека на ленту: без размера страницы — чек начинается с самого верха листа и занимает всю его ширину,
+// длину ленты определяет драйвер принтера (рулон 58(48)×3276 обычно останавливается сразу после текста)
 function rcpPrint() {
-  const el = $('#rcp'); if (!el) return;
-  // драйверы пишут «58(48)» / «80(72)»: лента 58/80 мм, но печатная ширина 48/72 мм — страницу делаем по печатной ширине
-  const pw = rcpPaper() === 80 ? 72 : 48, cw = pw - 2;
-  const c = el.cloneNode(true); c.removeAttribute('id');
-  c.style.cssText += ';position:absolute;left:-9999px;top:0;width:' + cw + 'mm;padding:2mm 0;border:0;font-size:12px;box-sizing:border-box';
-  document.body.appendChild(c); const hmm = Math.ceil(c.offsetHeight * 25.4 / 96) + 8; c.remove();
+  if (!$('#rcp')) return;
   const st = document.createElement('style');
-  st.textContent = '@page{size:' + pw + 'mm ' + hmm + 'mm;margin:0}@media print{#modal .sheet{width:' + pw + 'mm!important;padding:0!important;margin:0!important}#rcp{width:' + cw + 'mm!important;margin:0 auto!important;padding:2mm 0!important;border:0!important;border-radius:0!important;font-size:12px!important;box-sizing:border-box}}';
+  st.textContent = '@page{margin:0}@media print{html,body{margin:0!important;padding:0!important}#modal,#modal .sheet{width:100%!important;max-width:none!important;padding:0!important;margin:0!important;min-height:0!important}#rcp{width:100%!important;max-width:100%!important;margin:0!important;padding:1mm 1.5mm 4mm!important;border:0!important;border-radius:0!important;font-size:11px!important;line-height:1.35!important;box-sizing:border-box!important}#rcp img{width:48px!important;height:48px!important}}';
   document.head.appendChild(st); window.print(); setTimeout(() => st.remove(), 800);
 }
 function showReceipt(sid) {
@@ -1442,7 +1437,6 @@ function showReceipt(sid) {
     ${g('policy') ? `<div style="margin-top:8px;font-size:12px;white-space:pre-wrap">${esc(g('policy'))}</div>` : ''}
     <div style="text-align:center;margin-top:12px;font-weight:600;white-space:pre-wrap">${esc(d.thanks)}</div>
     ${on('show_instagram') ? `<div style="text-align:center;margin-top:4px">📷 <a href="${esc(d.igUrl)}" target="_blank" rel="noopener" style="color:#1d4ed8;font-weight:600">${esc(d.igName)}</a><br><a href="${esc(d.igUrl)}" target="_blank" rel="noopener" style="font-size:12px;color:#1d4ed8">${esc(d.igUrl.replace('https://', ''))}</a></div>` : ''}</div>
-  <div class="noprint flex" style="gap:8px;margin-top:10px;align-items:center"><span class="muted">Чековая лента на этом компьютере:</span><select style="width:auto;margin:0" onchange="try{localStorage.setItem('btq_rcpw',this.value)}catch(e){}"><option value="58" ${rcpPaper() === 58 ? 'selected' : ''}>58 мм</option><option value="80" ${rcpPaper() === 80 ? 'selected' : ''}>80 мм</option></select></div>
   <div class="two noprint" style="margin-top:10px">
     <a class="btn grn" style="text-decoration:none;margin:0" target="_blank" href="https://wa.me/${ph}?text=${encodeURIComponent(d.txt)}">WhatsApp${ph ? ' клиенту' : ''}</a>
     <button class="btn" style="margin:0" onclick="rcpPrint()">Печать</button></div>`;
@@ -4167,7 +4161,7 @@ document.addEventListener('keydown', e => {
   }, true);
 })();
 try { document.documentElement.classList.toggle('dark', localStorage.getItem('btq_theme') === 'dark'); } catch (e) {}
-const APP_VER = 104;
+const APP_VER = 105;
 // проверка версии: если на сайте sw.js новее, чем эта страница, — один раз открываем страницу по адресу с номером версии (обход старой копии в CDN)
 try { fetch('sw.js?t=' + Date.now(), {cache: 'no-store'}).then(r => r.text()).then(t => {
   const m = /boutique-v(\d+)/.exec(t), v = m ? +m[1] : 0, k = 'btq_verjump_' + v;
