@@ -1409,7 +1409,8 @@ function rcpData(s) {
 function rcpPaper() { try { return +localStorage.getItem('btq_rcpw') === 80 ? 80 : 58; } catch (e) { return 58; } }
 function rcpPrint() {
   const el = $('#rcp'); if (!el) return;
-  const pw = rcpPaper(), cw = pw === 80 ? 72 : 48;   // ширина печати у 58-мм ленты ≈ 48 мм, у 80-мм ≈ 72 мм
+  // драйверы пишут «58(48)» / «80(72)»: лента 58/80 мм, но печатная ширина 48/72 мм — страницу делаем по печатной ширине
+  const pw = rcpPaper() === 80 ? 72 : 48, cw = pw - 2;
   const c = el.cloneNode(true); c.removeAttribute('id');
   c.style.cssText += ';position:absolute;left:-9999px;top:0;width:' + cw + 'mm;padding:2mm 0;border:0;font-size:12px;box-sizing:border-box';
   document.body.appendChild(c); const hmm = Math.ceil(c.offsetHeight * 25.4 / 96) + 8; c.remove();
@@ -1421,7 +1422,7 @@ function showReceipt(sid) {
   const s = S.hl.find(x => x.id === sid); if (!s) return;
   const d = rcpData(s), g = d.g, on = d.on, bi = d.bi;
   const ph = d.c ? normPhone(d.c.phone) : '';
-  const row = (a, b, bold) => `<div style="display:flex;justify-content:space-between;gap:8px;${bold ? 'font-weight:700;font-size:16px' : ''}"><span>${a}</span><span style="text-align:right">${b}</span></div>`;
+  const row = (a, b, bold) => `<div style="display:flex;justify-content:space-between;gap:8px;${bold ? 'font-weight:700;font-size:16px' : ''}"><span>${a}</span><span style="text-align:right;white-space:nowrap">${b}</span></div>`;
   const hr = '<hr style="border:0;border-top:1px dashed #9ca3af;margin:10px 0">';
   const html = `<div id="rcp" style="background:#fff;border:1px dashed #9ca3af;border-radius:10px;padding:16px;font-size:13px;line-height:1.45;color:#111">
     <div style="text-align:center">${on('show_logo') ? `<img src="${RCP_LOGO}" alt="yagoda." style="width:72px;height:72px;border-radius:50%">` : ''}
@@ -4166,7 +4167,7 @@ document.addEventListener('keydown', e => {
   }, true);
 })();
 try { document.documentElement.classList.toggle('dark', localStorage.getItem('btq_theme') === 'dark'); } catch (e) {}
-const APP_VER = 103;
+const APP_VER = 104;
 // проверка версии: если на сайте sw.js новее, чем эта страница, — один раз открываем страницу по адресу с номером версии (обход старой копии в CDN)
 try { fetch('sw.js?t=' + Date.now(), {cache: 'no-store'}).then(r => r.text()).then(t => {
   const m = /boutique-v(\d+)/.exec(t), v = m ? +m[1] : 0, k = 'btq_verjump_' + v;
