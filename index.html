@@ -797,6 +797,9 @@ function viewOpen() {
   ${isOwner() ? `<button class="ghost" onclick="themeDefaultSet('${cur}')">Сделать «${(THEMES.find(t => t.id === cur) || {}).n}» темой для всех сотрудников</button>` : ''}
   <h4>Меню на телефоне</h4>
   <div class="chips">${[['', 'Как задано'], ['group', 'Группами'], ['flat', 'Все вкладки']].map(([k, n]) => `<button class="ghost ${nm === k ? 'on' : ''}" style="${nm === k ? 'background:var(--brand);color:var(--on-brand)' : ''}" onclick="navModePick('${k}')">${n}</button>`).join('')}</div>
+  <h4>Цифровая панель (для сенсорного моноблока)</h4>
+  <div class="chips">${[['', 'Сама (на сенсорном Windows)'], ['1', 'Всегда включена'], ['0', 'Выключена']].map(([k, n]) => `<button class="ghost ${npadMode() === k ? 'on' : ''}" style="${npadMode() === k ? 'background:var(--brand);color:var(--on-brand)' : ''}" onclick="npadSet('${k}')">${n}</button>`).join('')}</div>
+  <p class="muted">Сейчас: ${npadOn() ? 'включена' : 'выключена'}. Когда включена, при нажатии на поле с цифрами вместо большой клавиатуры Windows появляется маленькая цифровая панель. Настройка действует только на этом компьютере.</p>
   <p class="muted">«Группами» — внизу 4–5 крупных кнопок-разделов. «Все вкладки» — внизу все вкладки в одну полосу с прокруткой. Состав групп владелец меняет в Настройки → Система → Вид и меню.</p>`);
 }
 async function themeDefaultSet(id) {
@@ -4161,7 +4164,73 @@ document.addEventListener('keydown', e => {
   }, true);
 })();
 try { document.documentElement.classList.toggle('dark', localStorage.getItem('btq_theme') === 'dark'); } catch (e) {}
-const APP_VER = 105;
+// ===== Цифровая панель для сенсорного моноблока (Windows показывает полную клавиатуру даже для цифр) =====
+const npadMode = () => { try { return localStorage.getItem('btq_npad') || ''; } catch (e) { return ''; } };
+const npadOn = () => { const m = npadMode(); if (m === '1') return true; if (m === '0') return false; try { return /Windows/.test(navigator.userAgent) && navigator.maxTouchPoints > 0 && window.matchMedia('(min-width:900px)').matches; } catch (e) { return false; } };
+function npadSet(m) { try { if (m) localStorage.setItem('btq_npad', m); else localStorage.removeItem('btq_npad'); } catch (e) {} npadClose(); viewOpen(); }
+(function () {
+  let T0 = null, box = null;
+  const isNum = el => el && el.tagName === 'INPUT' && /^(decimal|numeric)$/.test(el.getAttribute('inputmode') || el.dataset.npim || '') && !el.disabled;
+  const st = document.createElement('style');
+  st.textContent = '#npad{position:fixed;bottom:8px;right:8px;z-index:100000;width:292px;background:var(--sheet,#fff);border:1px solid var(--line2,#d1d5db);border-radius:14px;box-shadow:0 8px 28px rgba(0,0,0,.35);padding:8px;display:none;user-select:none;-webkit-user-select:none;touch-action:manipulation}#npad.left{right:auto;left:8px}#npad.open{display:block}#npad .nv{font:600 13px inherit;color:var(--muted,#566170);padding:2px 6px 6px;display:flex;justify-content:space-between;gap:8px}#npad .nv b{color:var(--text,#111);font-size:18px}#npad .g{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}#npad button{margin:0;padding:0;height:54px;border-radius:10px;border:1px solid var(--line2,#d1d5db);background:var(--soft,#f1f3f7);color:var(--text,#111);font:600 22px inherit;cursor:pointer}#npad button:active{background:var(--bt2,#ecd3db)}#npad .f{background:var(--brand,#5c1429);color:var(--on-brand,#fff);border-color:var(--brand,#5c1429);font-size:16px}#npad .s{font-size:15px}@media print{#npad{display:none!important}}';
+  document.head.appendChild(st);
+  function mk() {
+    if (box) return box;
+    box = document.createElement('div'); box.id = 'npad';
+    const k = ['7', '8', '9', '⌫', '4', '5', '6', 'C', '1', '2', '3', 'next', '0', ',', 'side', 'done'];
+    box.innerHTML = '<div class="nv"><span id="npl"></span><b id="npv"></b></div><div class="g">' + k.map(x => x === 'next' ? '<button class="s" data-k="next">Далее</button>' : x === 'done' ? '<button class="f" data-k="done">Готово</button>' : x === 'side' ? '<button class="s" data-k="side" title="Переместить панель">↔</button>' : '<button data-k="' + x + '">' + x + '</button>').join('') + '</div>';
+    box.addEventListener('mousedown', e => e.preventDefault());
+    box.addEventListener('pointerdown', e => e.preventDefault());
+    box.addEventListener('click', e => { const b = e.target.closest('button'); if (b) press(b.dataset.k); });
+    document.body.appendChild(box); return box;
+  }
+  function lab(el) { const l = el.closest('div,td,label'); let t = ''; try { const p = el.previousElementSibling; if (p && /LABEL|SMALL|SPAN|DIV/.test(p.tagName)) t = p.textContent.trim(); if (!t && el.parentElement) { const q = el.parentElement.querySelector('label,small'); if (q) t = q.textContent.trim(); } } catch (e) {} return t.slice(0, 22); }
+  function show() { const b = mk(); b.classList.add('open'); upd(); }
+  function upd() { if (!T0) return; const l = document.getElementById('npl'), v = document.getElementById('npv'); if (l) l.textContent = lab(T0) || ''; if (v) v.textContent = T0.value || '0'; }
+  function fire(t, n) { try { t.dispatchEvent(new Event(n, {bubbles: true})); } catch (e) {} }
+  function release(el) { if (!el) return; el.removeAttribute('readonly'); if (el.dataset.npro === '0') delete el.dataset.npro; }
+  window.npadClose = function () { if (box) box.classList.remove('open'); const t = T0; T0 = null; if (t) { if (t.dataset.npdirty) { delete t.dataset.npdirty; fire(t, 'change'); } t.removeAttribute('readonly'); } };
+  function put(ch) {
+    const t = T0; if (!t) return; let v = t.value, a = t.selectionStart, b = t.selectionEnd;
+    if (a == null) { a = b = v.length; }
+    if (ch === 'BS') { if (a === b && a > 0) a--; v = v.slice(0, a) + v.slice(b); b = a; }
+    else if (ch === 'CLR') { v = ''; a = b = 0; }
+    else { if ((ch === ',' || ch === '.') && (v.slice(0, a) + v.slice(b)).search(/[.,]/) >= 0) return; v = v.slice(0, a) + ch + v.slice(b); a = b = a + 1; }
+    t.value = v; try { t.setSelectionRange(a, a); } catch (e) {} t.dataset.npdirty = '1'; fire(t, 'input'); upd();
+  }
+  function press(k) {
+    if (!T0) return;
+    if (k === '⌫') put('BS'); else if (k === 'C') put('CLR'); else if (k === ',') put(','); else if (k === 'side') box.classList.toggle('left');
+    else if (k === 'done') { const t = T0; npadClose(); try { t.blur(); } catch (e) {} }
+    else if (k === 'next') {
+      const t = T0, all = Array.from(document.querySelectorAll('input[inputmode="decimal"],input[inputmode="numeric"]')).filter(x => x.offsetParent && !x.disabled);
+      const i = all.indexOf(t), n = all[i + 1]; if (n) { prep(n); n.focus(); } else { npadClose(); try { t.blur(); } catch (e) {} }
+    } else put(k);
+  }
+  function prep(el) { if (!el.dataset.npim) el.dataset.npim = el.getAttribute('inputmode'); el.setAttribute('readonly', ''); }
+  function arm(el) { if (!npadOn() || !isNum(el)) return false; prep(el); return true; }
+  // до фокуса делаем поле «только чтение», чтобы Windows не открывала свою клавиатуру
+  document.addEventListener('pointerdown', e => { if (e.target && e.target.closest && e.target.closest('#npad')) return; arm(e.target); }, true);
+  document.addEventListener('touchstart', e => { arm(e.target); }, true);
+  document.addEventListener('mousedown', e => { arm(e.target); }, true);
+  document.addEventListener('focusin', e => {
+    const t = e.target;
+    if (t.closest && t.closest('#npad')) return;
+    if (npadOn() && isNum(t)) { if (T0 && T0 !== t) { const o = T0; T0 = null; if (o.dataset.npdirty) { delete o.dataset.npdirty; fire(o, 'change'); } o.removeAttribute('readonly'); } prep(t); T0 = t; try { t.select(); } catch (e) {} show(); }
+    else if (T0) npadClose();
+  }, true);
+  document.addEventListener('focusout', e => { const t = e.target; setTimeout(() => { if (T0 === t && document.activeElement !== t) npadClose(); }, 60); }, true);
+  // физическая клавиатура / сканер при открытой панели: поле только для чтения, вводим сами
+  document.addEventListener('keydown', e => {
+    if (!T0 || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (/^[0-9]$/.test(e.key)) { e.preventDefault(); put(e.key); }
+    else if (e.key === ',' || e.key === '.') { e.preventDefault(); put(','); }
+    else if (e.key === 'Backspace') { e.preventDefault(); put('BS'); }
+    else if (e.key === 'Delete') { e.preventDefault(); put('CLR'); }
+    else if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); const t = T0; npadClose(); try { t.blur(); } catch (x) {} }
+  }, true);
+})();
+const APP_VER = 106;
 // проверка версии: если на сайте sw.js новее, чем эта страница, — один раз открываем страницу по адресу с номером версии (обход старой копии в CDN)
 try { fetch('sw.js?t=' + Date.now(), {cache: 'no-store'}).then(r => r.text()).then(t => {
   const m = /boutique-v(\d+)/.exec(t), v = m ? +m[1] : 0, k = 'btq_verjump_' + v;
