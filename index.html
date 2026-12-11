@@ -340,7 +340,7 @@ function modalDirty() {
     : el.tagName === 'SELECT' ? (() => { const di = [...el.options].findIndex(o => o.defaultSelected); return el.selectedIndex !== (di < 0 ? 0 : di); })() : el.type === 'file' ? el.files && el.files.length : el.value !== el.defaultValue);
 }
 function modalBg(e) { if (e.target !== $('#modal')) return; if (modalDirty()) return toast('Закройте окно крестиком: введённые данные не сохранены', true); closeModal(); }
-function closeModal() { if (window._qrScanner) { try { window._qrScanner.stop(); } catch(e){} window._qrScanner = null; } $('#modal').className = ''; $('#modal').innerHTML = ''; }
+function closeModal() { if (window._qrScanner) { try { const z = window._qrScanner.stop(); if (z && z.catch) z.catch(() => {}); } catch(e){} window._qrScanner = null; } $('#modal').className = ''; $('#modal').innerHTML = ''; }
 
 const SIZES = ['XXS','XS','S','M','L','XL','XXL','XXXL'];
 const szv = s => { const n = parseFloat(s); if (!isNaN(n)) return n; const i = SIZES.indexOf(String(s).toUpperCase()); return i < 0 ? 9999 : 1000 + i; };
@@ -739,7 +739,7 @@ const NAV_DEF = [{id: 'today', ico: '🏠', name: 'Сегодня', tabs: ['toda
 // группы меню: из настроек (ui.nav.groups) или стандартные; вкладки, которых нет ни в одной группе, попадают в последнюю
 function navGroupsCfg() {
   const raw = ((cfgUi().nav || {}).groups) || NAV_DEF, keys = TAB_DEF.map(t => t[0]), seen = new Set();
-  const gs = raw.map(g => ({id: String(g.id), ico: g.ico || '•', name: g.name || '—', tabs: (g.tabs || []).filter(k => keys.includes(k) && !seen.has(k) && seen.add(k))}));
+  const gs = raw.map(g => ({id: String(g.id).replace(/[^\w-]/g, ''), ico: g.ico || '•', name: g.name || '—', tabs: (g.tabs || []).filter(k => keys.includes(k) && !seen.has(k) && seen.add(k))}));
   const rest = keys.filter(k => !seen.has(k));
   if (rest.length && gs.length) gs[gs.length - 1].tabs.push(...rest);
   return gs.length ? gs : NAV_DEF.map(g => Object.assign({}, g));
@@ -748,9 +748,9 @@ const NG = () => navGroupsCfg().map(g => [g.id, g.ico, g.name, g.tabs]);
 const groupOf = t => { const a = NG(); return (a.find(g => g[3].includes(t)) || a[a.length - 1])[0]; };
 const navMode = () => navModeMine() || (cfgUi().nav || {}).mode || 'auto';
 function navHtml(tabs) {
-  if (!S.grouped) return tabs.map(([k, ico, n]) => `<a data-t="${k}" class="${S.tab === k ? 'on' : ''}" onclick="go('${k}')"><span class="ico">${ico}</span><span>${n}</span></a>`).join('');
+  if (!S.grouped) return tabs.map(([k, ico, n]) => `<a data-t="${k}" class="${S.tab === k ? 'on' : ''}" onclick="go('${k}')"><span class="ico">${esc(ico)}</span><span>${esc(n)}</span></a>`).join('');
   return NG().map(([g, ico, n]) => { const av = tabs.filter(t => groupOf(t[0]) === g); if (!av.length) return '';
-    return `<a data-g="${g}" class="${groupOf(S.tab) === g ? 'on' : ''}" onclick="goG('${g}')"><span class="ico">${ico}</span><span>${esc(n)}</span></a>`; }).join('');
+    return `<a data-g="${g}" class="${groupOf(S.tab) === g ? 'on' : ''}" onclick="goG('${g}')"><span class="ico">${esc(ico)}</span><span>${esc(n)}</span></a>`; }).join('');
 }
 function goG(g) {
   const av = tabsFor().filter(t => groupOf(t[0]) === g);
@@ -759,14 +759,14 @@ function goG(g) {
 }
 function openGroup(g) {
   const av = tabsFor().filter(t => groupOf(t[0]) === g), gi = NG().find(x => x[0] === g);
-  modal(`<h3>${gi[1]} ${esc(gi[2])}</h3><div class="tiles">${av.map(([k, ico, n]) => `<div class="tile ${k === S.tab ? 'on' : ''}" onclick="closeModal();go('${k}')"><span class="ti">${ico}</span>${n}</div>`).join('')}</div>`);
+  modal(`<h3>${esc(gi[1])} ${esc(gi[2])}</h3><div class="tiles">${av.map(([k, ico, n]) => `<div class="tile ${k === S.tab ? 'on' : ''}" onclick="closeModal();go('${k}')"><span class="ti">${esc(ico)}</span>${esc(n)}</div>`).join('')}</div>`);
 }
 function subnavDraw(t) {
   const el = $('#subnav'); if (!el) return;
   if (!S.grouped) { el.innerHTML = ''; return; }
   const hd = $('header'); if (hd && hd.offsetHeight) el.style.top = hd.offsetHeight + 'px';
   const g = groupOf(t), av = tabsFor().filter(x => groupOf(x[0]) === g), gi = NG().find(x => x[0] === g), cur = av.find(x => x[0] === t);
-  el.innerHTML = av.length < 2 ? '' : `<button class="crumb" onclick="openGroup('${g}')"><span>${gi[1]} ${esc(gi[2])} <small>›</small> ${cur ? cur[1] + ' ' + cur[2] : ''}</span><span class="muted">сменить ▾</span></button>`;
+  el.innerHTML = av.length < 2 ? '' : `<button class="crumb" onclick="openGroup('${g}')"><span>${esc(gi[1])} ${esc(gi[2])} <small>›</small> ${cur ? esc(cur[1] + ' ' + cur[2]) : ''}</span><span class="muted">сменить ▾</span></button>`;
 }
 const isWide = () => !!(window.matchMedia && window.matchMedia('(min-width:1000px)').matches);
 const THEMES = [{"id": "standard", "n": "Стандарт", "e": "🍷", "d": "Фирменная бордовая, светлая", "meta": "#5c1429", "sw": ["#f3f4f6", "none", "#5c1429", "#fff", "#5c1429", "#111827"]}, {"id": "pudra", "n": "Пудра", "e": "🌸", "d": "Нежно-розовая, стекло", "meta": "#9b3a66", "sw": ["#f6e6ee", "radial-gradient(900px 520px at 8% -8%,#ffd3e2 0,transparent 62%),radial-gradient(800px 560px at 100% 4%,#e6d8fb 0,transparent 58%),radial-gradient(900px 700px at 50% 110%,#ffe3d6 0,transparent 60%)", "linear-gradient(135deg,#c75b84,#9b3a66)", "rgba(255,255,255,.62)", "#b0446a", "#3b1f2c"]}, {"id": "emerald", "n": "Изумруд", "e": "🌿", "d": "Зелёная, свежая, стекло", "meta": "#0a4d38", "sw": ["#e3efe9", "radial-gradient(900px 520px at 5% -10%,#c8ebd9 0,transparent 60%),radial-gradient(800px 560px at 100% 0,#d9ecd0 0,transparent 55%),radial-gradient(900px 700px at 60% 115%,#cfe8e2 0,transparent 60%)", "linear-gradient(135deg,#12805e,#0a4d38)", "rgba(255,255,255,.62)", "#0f6b4f", "#10291f"]}, {"id": "ocean", "n": "Океан", "e": "🌊", "d": "Сине-бирюзовая, стекло", "meta": "#09466b", "sw": ["#e2eef7", "radial-gradient(900px 520px at 0 -10%,#bfe3f5 0,transparent 60%),radial-gradient(800px 560px at 100% 0,#cfe0fa 0,transparent 56%),radial-gradient(900px 700px at 40% 115%,#c9f0ee 0,transparent 60%)", "linear-gradient(135deg,#0f78ad,#09466b)", "rgba(255,255,255,.62)", "#0b5d8a", "#0f2433"]}, {"id": "mocha", "n": "Мокко", "e": "☕", "d": "Тёплая бежево-коричневая", "meta": "#573726", "sw": ["#efe6dc", "radial-gradient(900px 520px at 5% -10%,#f6dcc4 0,transparent 60%),radial-gradient(800px 560px at 100% 0,#eadbc8 0,transparent 56%),radial-gradient(900px 700px at 50% 115%,#f1e1d0 0,transparent 60%)", "linear-gradient(135deg,#86583e,#573726)", "rgba(255,252,247,.7)", "#6f4a35", "#2f2118"]}, {"id": "graphite", "n": "Графит и золото", "e": "✨", "d": "Тёмная, золотой акцент, стекло", "meta": "#141519", "sw": ["#0e0f12", "radial-gradient(900px 520px at 90% -10%,rgba(201,162,74,.16) 0,transparent 60%),radial-gradient(700px 500px at 0 100%,rgba(201,162,74,.08) 0,transparent 60%)", "linear-gradient(135deg,#26272d,#141519)", "rgba(28,29,34,.74)", "#c9a24a", "#efe9db"]}, {"id": "night", "n": "Ночь", "e": "🌙", "d": "Тёмная, бордовый акцент", "meta": "#1a0b12", "sw": ["#0f1218", "none", "#8a2a45", "#181c24", "#8a2a45", "#e6e8ec"]}];
@@ -923,7 +923,7 @@ function openScanner(mode) {
           const el = $('#scanlog'); if (el) el.innerHTML = `<b class="${r.ok ? 'ok' : 'warn'}">${esc(r.msg)}</b><br><span class="muted">Корзина: ${S.cart.reduce((a, x) => a + x.qty, 0)} шт · ${fmt(cartTotal())}</span>`;
           return;
         }
-        qr.stop().then(() => {
+        qr.stop().catch(() => {}).then(() => {
           window._qrScanner = null; closeModal();
           scanCode(txt, mode);
         });
@@ -1080,7 +1080,7 @@ T.sale = () => {
     : `<p class="muted" style="margin:0 0 6px">Бутик: <b>${esc(shopName(sh))}</b></p>`}
     ${searchBoxHtml('sale')}</div>
   ${loyBlockHtml()}
-  <div class="card"><div class="flex"><b class="grow">Корзина</b>${S.cart.length ? `<button class="ghost danger" style="margin:0;padding:6px 10px" onclick="S.cart=[];S.activeHoldId=null;S.bk=null;saveDrafts();T.sale()">Очистить</button>` : ''}</div>
+  <div class="card"><div class="flex"><b class="grow">Корзина</b>${S.cart.length ? `<button class="ghost danger" style="margin:0;padding:6px 10px" onclick="cartClear()">Очистить</button>` : ''}</div>
     ${S.cart.length ? '' : '<p class="muted">Пусто. Выберите товар выше.</p>'}
     ${S.cart.map((c, i) => `<div class="citem"><div class="flex"><div class="grow"><b>${esc(vname(S.vBy[c.vid]))}</b>${markHtml(S.pBy[S.vBy[c.vid].product_id] || {})}<div class="muted" style="margin-top:2px">Прайс: ${fmt(c.list)}</div></div><button class="ghost" style="margin:0;min-height:36px;padding:4px 10px" title="Убрать из чека" onclick="S.cart.splice(${i},1);saveDrafts();T.sale()">✕</button></div>
     <div class="cirow"><div><small class="lb">Кол-во</small><div class="qty"><button onclick="chQty(${i},-1)">−</button><b>${c.qty}</b><button onclick="chQty(${i},1)">+</button></div></div>
@@ -1116,6 +1116,11 @@ function chQty(i, d) {
   const c = S.cart[i], have = stockOf(saleShop(), c.vid);
   if (d > 0 && c.qty >= have) return toast('Больше нет в наличии', true);
   c.qty += d; if (c.qty <= 0) S.cart.splice(i, 1); saveDrafts(); T.sale();
+}
+function cartClear() {   // после обмена или выкупа брони сбрасываем их примечание и клиента, чтобы они не попали в следующую продажу
+  S.cart = []; S.activeHoldId = null; S.bk = null;
+  if (/^(Обмен|Выкуп)/.test(S.sale.note || '')) { S.sale.note = ''; S.saleClient = null; S.loy = null; S.sale.bonus = 0; }
+  saveDrafts(); T.sale();
 }
 function setPrice(i, v) { const c = S.cart[i]; c.price = num(v); const e = $('#d' + i); if (e) e.value = disc(c); saveDrafts(); updTotals(); }
 function setDisc(i, v) { const c = S.cart[i]; c.price = roundPrice(c.list * (1 - num(v) / 100)); const e = $('#pr' + i); if (e) e.value = c.price; saveDrafts(); updTotals(); }
@@ -1842,9 +1847,9 @@ async function quickSetPrice(pid, newPrice) {
 }
 
 // ----- очередь цен, новинки, уведомление о приходе -----
-const newSeen = () => { try { return localStorage.getItem('btq_new_seen') || ''; } catch (e) { return ''; } };
+const newSeen = () => { try { return localStorage.getItem('btq_new_seen_' + ((S.me || {}).id || '')) || ''; } catch (e) { return ''; } };
 const isUnseenNew = p => isNewProd(p) && (!newSeen() || new Date(p.ready_at) > new Date(newSeen()));
-function newAck() { try { localStorage.setItem('btq_new_seen', new Date().toISOString()); } catch (e) {} S.saleNew = false; T.sale(); }
+function newAck() { try { localStorage.setItem('btq_new_seen_' + ((S.me || {}).id || ''), new Date().toISOString()); } catch (e) {} S.saleNew = false; T.sale(); }
 const isNewProd = p => p.active && !p.needs_price && p.ready_at && (Date.now() - +new Date(p.ready_at)) / 864e5 <= ruleNum('new_days', 7);
 async function loadPq() {
   if (!S.me || !can('enter_cost')) { S.pq = []; return; }
@@ -2290,8 +2295,7 @@ async function delVariant(vid, pid) {
 }
 async function delVariantDo(vid, pid) {
   await run(async () => {
-    await q(sb.from('batches').delete().eq('variant_id', vid));
-    await q(sb.from('variants').delete().eq('id', vid));
+    await q(sb.rpc('delete_variant', {p_id: vid}));   // партии и размер удаляются вместе или не удаляются совсем
     await Promise.all([loadCatalog(), refreshStock()]); toast('Удалено'); prodForm(pid);
   });
 }
@@ -2313,16 +2317,8 @@ async function delProd(pid) {
 async function delProdDo(pid) {
   await run(async () => {
     const vs = S.vOf[pid] || [], vids = vs.map(v => v.id);
-    let viaRpc = false;
-    try { const r = await q(sb.rpc('delete_product', {p_id: pid})); toast(r === 'archived' ? 'По товару есть история: перенесён в архив, остаток списан' : 'Удалено'); viaRpc = true; }
-    catch (e) { if (!/delete_product|schema cache|does not exist/i.test(e.message || '')) throw e; }
-    if (!viaRpc) try {
-      if (vids.length) { await q(sb.from('batches').delete().in('variant_id', vids)); await q(sb.from('variants').delete().in('id', vids)); }
-      await q(sb.from('products').delete().eq('id', pid)); toast('Удалено');
-    } catch (e) {
-      if (vids.length) await q(sb.from('batches').update({qty_left: 0}).in('variant_id', vids));
-      await q(sb.from('products').update({active: false}).eq('id', pid)); toast('Товар перенесён в архив');
-    }
+    const r = await q(sb.rpc('delete_product', {p_id: pid}));
+    toast(r === 'archived' ? 'По товару есть история: перенесён в архив, остаток списан' : 'Удалено');
     await Promise.all([loadCatalog(), refreshStock()]); closeModal(); T[S.tab === 'recv' ? 'recv' : 'prod']();
   });
 }
@@ -2335,11 +2331,13 @@ function tbl(head, rows, o = {}) {
   return `<div class="scroll"><table><thead><tr>${head.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map((v, i) => `<td>${cell(v, i)}</td>`).join('')}</tr>`).join('')}</tbody>${foot}</table></div>
   <button class="ghost" onclick="xl()">⬇ Выгрузить в Excel</button>`;
 }
-function xl() { const e = S.exp; if (!e) return; const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([e.head, ...e.rows]), 'Отчёт'); XLSX.writeFile(wb, e.name + '.xlsx'); }
+const xlOk = () => !!window.XLSX || (toast('Excel не загрузился: проверьте интернет и обновите страницу', true), false);
+function xl() { const e = S.exp; if (!e || !xlOk()) return; const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([e.head, ...e.rows]), 'Отчёт'); XLSX.writeFile(wb, e.name + '.xlsx'); }
 const sbonus = (pid, tier) => { const o = S.sbon.find(b => b.profile_id === pid && b.tier_id === tier.id); return o ? Number(o.bonus) : Number(tier.bonus); };
 
 const RB = {set innerHTML(h) { const e = $('#rbody'); if (e) e.innerHTML = h; }};
 T.rep = async () => {
+  const seq = S.repSeq = (S.repSeq || 0) + 1, rb = {set innerHTML(h) { if (seq === S.repSeq) RB.innerHTML = h; }};   // ответ от прошлого нажатия не перерисовывает новую подвкладку
   const ow = isOwner(), mg = can('reports'), r = S.rp ??= {sub: mg ? 'days' : 'pay', month: thisMonth(), shop: '', by: 'product'};
   const subs = ow ? [['days', 'По дням'], ['pay', 'Зарплата'], ['pnl', 'Прибыль'], ['margin', 'Маржа'], ['methods', 'Оплаты'], ['bk', 'Брони'], ['plan', 'План'], ['dead', 'Неликвид'], ['buy', 'Закупка']]
     : mg ? [['days', 'По дням'], ['pay', 'Моя зарплата'], ...(can('view_profit') ? [['pnl', 'Прибыль'], ['margin', 'Маржа']] : []), ['methods', 'Оплаты'], ['bk', 'Брони'], ['plan', 'План'], ['dead', 'Неликвид'], ['buy', 'Закупка']]
@@ -2355,12 +2353,12 @@ T.rep = async () => {
   if (r.sub === 'bk') {
     let d = [];
     try { d = await q(sb.from('bookings').select('*').gte('created_at', P.from + 'T00:00:00+05:00').lt('created_at', nextDay(P.to) + 'T00:00:00+05:00').order('created_at')); }
-    catch (e) { RB.innerHTML = '<div class="card"><p class="muted">Платная бронь ещё не включена (нужен schema_patch21.sql).</p></div>'; return; }
+    catch (e) { rb.innerHTML = '<div class="card"><p class="muted">Платная бронь ещё не включена (нужен schema_patch21.sql).</p></div>'; return; }
     d = d.filter(b => !shop || b.shop_id === shop);
     const inc = d.filter(b => b.status !== 'refunded'), sum = a => a.reduce((z, b) => z + +b.amount, 0), byM = {};
     inc.forEach(b => { const k = mName(b.method_id) || '—'; byM[k] = (byM[k] || 0) + +b.amount; });
     const cnt = st => d.filter(b => b.status === st);
-    RB.innerHTML = `<div class="card"><b>🎟 Услуги бронирования</b>
+    rb.innerHTML = `<div class="card"><b>🎟 Услуги бронирования</b>
       <p>Доход от броней: <b>${fmt(sum(inc))}</b> (${inc.length} шт)<br>
       Выкуплено: ${cnt('redeemed').length} (скидок дано ${fmt(cnt('redeemed').reduce((z, b) => z + +b.discount, 0))}) · Не выкуплено: ${cnt('expired').length} (${fmt(sum(cnt('expired')))}) · Действуют: ${cnt('active').length}<br>
       Возвращено по вине магазина: ${cnt('refunded').length} (${fmt(sum(cnt('refunded')))})</p>
@@ -2371,7 +2369,7 @@ T.rep = async () => {
         {money: [5, 8], sum: [5, 8], name: 'broni-' + P.tag})}</div>`;
   } else if (r.sub === 'days') {
     const d = await rpcP('calc_daily', 'calc_daily_r', P, {p_shop: shop});
-    RB.innerHTML = `<div class="card">${tbl(['Дата', 'Бутик', 'Продавец', 'Чеков', 'Продажи', 'Возвраты', 'Чистая выручка'], d.map(x => [x.day.split('-').reverse().join('.'), x.shop_name, x.seller_name, Number(x.checks), +x.revenue, +x.returned, +x.revenue - +x.returned]), {money: [4, 5, 6], sum: [3, 4, 5, 6], name: 'prodazhi-' + P.tag})}</div>`;
+    rb.innerHTML = `<div class="card">${tbl(['Дата', 'Бутик', 'Продавец', 'Чеков', 'Продажи', 'Возвраты', 'Чистая выручка'], d.map(x => [x.day.split('-').reverse().join('.'), x.shop_name, x.seller_name, Number(x.checks), +x.revenue, +x.returned, +x.revenue - +x.returned]), {money: [4, 5, 6], sum: [3, 4, 5, 6], name: 'prodazhi-' + P.tag})}</div>`;
   } else if (r.sub === 'pay') {
     const clo = ((await q(sb.from('month_closings').select('*').eq('month', m))) || [])[0];
     const d = clo ? (clo.snapshot || []).filter(x => !shop || x.shop_id === shop) : await q(sb.rpc('calc_payroll', {p_month: m, p_shop: shop})), rows = d.filter(x => ow || x.profile_id === S.me.id);
@@ -2397,18 +2395,18 @@ T.rep = async () => {
         <div class="two"><div><label>Сумма, ₸</label><input id="da" inputmode="decimal"></div><div><label>Комментарий</label><input id="dn"></div></div><button class="btn" onclick="addDed('${m}')">Добавить</button>
         ${ded.map(x => `<div class="item flex"><div class="grow">${esc(pName(x.profile_id))} · ${({fine: 'штраф', advance: 'аванс', bonus: 'премия'})[x.kind]} ${fmt(x.amount)}${x.note ? ' · ' + esc(x.note) : ''}</div><button class="ghost danger" onclick="delDed('${x.id}')">✕</button></div>`).join('')}</div>` + paidCardHtml(rows, paid, m);
     }
-    RB.innerHTML = h || '<p class="muted">Нет данных</p>';
+    rb.innerHTML = h || '<p class="muted">Нет данных</p>';
   } else if (r.sub === 'pnl') {
     const d = await rpcP('calc_pnl', 'calc_pnl_r', P, {});
     const ex = await all(() => sb.from('expenses').select('*').gte('spent_at', P.from).lte('spent_at', P.to).order('id'));
     const cat = {}; ex.forEach(e => { const k = shopName(e.shop_id) + '|' + e.category; cat[k] = (cat[k] || 0) + Number(e.amount); });
     const lm = {}; try { (await rpcP('loyalty_month', 'loyalty_range', P, {})).forEach(x => lm[x.shop_id] = +x.bonus_spent); } catch (e) {}
     const rows = d.filter(x => !r.shop || x.shop_id === r.shop).map(x => [x.shop_name, +x.revenue, +x.cogs, +x.fees, +x.tax, +x.delivery, +x.salaries, +x.expenses, lm[x.shop_id] || 0, +x.profit - (lm[x.shop_id] || 0)]);
-    RB.innerHTML = (P.whole ? '' : '<p class="muted">Зарплата за неполный месяц — оценка: месячная зарплата × доля дней периода.</p>') + `<div class="card">${tbl(['Бутик', 'Чистая выручка', 'Себестоимость', 'Комиссии банков', 'Налог', 'Доставка', 'Зарплаты', 'Расходы', 'Бонусы клиентам', 'Прибыль'], rows, {money: [1, 2, 3, 4, 5, 6, 7, 8, 9], sum: [1, 2, 3, 4, 5, 6, 7, 8, 9], name: 'pribyl-' + P.tag}) + '<p class="muted">«Бонусы клиентам» — бонусы, которыми клиенты оплатили покупки в этом месяце (расход признаётся при списании).</p>'}</div>
+    rb.innerHTML = (P.whole ? '' : '<p class="muted">Зарплата за неполный месяц — оценка: месячная зарплата × доля дней периода.</p>') + `<div class="card">${tbl(['Бутик', 'Чистая выручка', 'Себестоимость', 'Комиссии банков', 'Налог', 'Доставка', 'Зарплаты', 'Расходы', 'Бонусы клиентам', 'Прибыль'], rows, {money: [1, 2, 3, 4, 5, 6, 7, 8, 9], sum: [1, 2, 3, 4, 5, 6, 7, 8, 9], name: 'pribyl-' + P.tag}) + '<p class="muted">«Бонусы клиентам» — бонусы, которыми клиенты оплатили покупки в этом месяце (расход признаётся при списании).</p>'}</div>
     <div class="card"><b>Расходы по категориям</b>${Object.keys(cat).length ? '<table>' + Object.entries(cat).filter(([k]) => !r.shop || k.startsWith(shopName(r.shop) + '|')).map(([k, v]) => `<tr><td>${esc(k.replace('|', ' — '))}</td><td>${fmt(v)}</td></tr>`).join('') + '</table>' : '<p class="muted">Нет расходов</p>'}</div>`;
   } else if (r.sub === 'margin') {
     const d = await rpcP('calc_margin', 'calc_margin_r', P, {p_shop: shop, p_by: r.by});
-    RB.innerHTML = `<div class="tabs">${[['product', 'По товарам'], ['category', 'По категориям'], ['seller', 'По продавцам']].map(([k, n]) => `<button class="${r.by === k ? 'on' : ''}" onclick="S.rp.by='${k}';T.rep()">${n}</button>`).join('')}</div>
+    rb.innerHTML = `<div class="tabs">${[['product', 'По товарам'], ['category', 'По категориям'], ['seller', 'По продавцам']].map(([k, n]) => `<button class="${r.by === k ? 'on' : ''}" onclick="S.rp.by='${k}';T.rep()">${n}</button>`).join('')}</div>
     <div class="card">${tbl(['Название', 'Шт', 'Выручка', 'Себестоимость', 'Маржа', 'Маржа %'], d.map(x => [x.label, Number(x.qty), +x.revenue, +x.cogs, +x.margin, +x.revenue ? +(100 * x.margin / x.revenue).toFixed(1) : 0]), {money: [2, 3, 4], sum: [1, 2, 3, 4], name: 'marzha-' + r.by + '-' + P.tag})}</div>`;
   } else if (r.sub === 'methods') {
     const [d, rets] = await Promise.all([
@@ -2435,8 +2433,8 @@ T.rep = async () => {
       const fee = x.f * ratio + bz.f, tax = x.t * ratio + bz.t, net = (gross - ret + bz.a) - fee - tax;
       return [x.n, gross, bz.a, ret, fee, tax, net];
     });
-    RB.innerHTML = `<div class="card">${tbl(['Способ', 'Продажи', '🎟 Брони', 'Возвраты', 'Комиссия', 'Налог', 'Чистыми'], rows, {money: [1, 2, 3, 4, 5, 6], sum: [1, 2, 3, 4, 5, 6], name: 'oplaty-' + P.tag})}</div>`;
-  } else if (r.sub === 'plan') { await repPlan(r, m, shop); } else if (r.sub === 'dead') { await repDead(); } else if (r.sub === 'buy') { await repBuy(); }
+    rb.innerHTML = `<div class="card">${tbl(['Способ', 'Продажи', '🎟 Брони', 'Возвраты', 'Комиссия', 'Налог', 'Чистыми'], rows, {money: [1, 2, 3, 4, 5, 6], sum: [1, 2, 3, 4, 5, 6], name: 'oplaty-' + P.tag})}</div>`;
+  } else if (r.sub === 'plan') { await repPlan(r, m, shop, rb); } else if (r.sub === 'dead') { await repDead(rb); } else if (r.sub === 'buy') { await repBuy(rb); }
 };
 
 async function checkinCard() {
@@ -3422,6 +3420,7 @@ function impOpen() {
   <label>Файл Excel (.xlsx)</label><input id="impf" type="file" accept=".xlsx,.xls,.csv" onchange="impParse(this)"><div id="impres"></div>`);
 }
 function impTemplate() {
+  if (!xlOk()) return;
   const wb = XLSX.utils.book_new();
   const head = ['Код', 'Название', 'Категория', 'Цвет', 'Размер', 'Количество', 'Закупка за шт', 'Карго за шт', 'Цена продажи', 'Поставщик'];
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([head, ['', 'Платье лён', 'Платья', 'Бежевый', 'S', 2, 8000, 500, 19900, 'Гуанчжоу'], ['', 'Платье лён', 'Платья', 'Бежевый', 'M', 3, 8000, 500, 19900, 'Гуанчжоу'], ['1005', '', '', '', 'L', 1, 8000, 500, '', '']]), 'Приход');
@@ -3443,7 +3442,7 @@ function impGuess(headers, saved) {
 }
 const supCur = () => (S.sup || []).find(x => x.id === (S.rc || {}).sup);
 async function impParse(inp) {
-  const f = inp.files[0]; if (!f) return;
+  const f = inp.files[0]; if (!f || !xlOk()) return;
   await run(async () => {
     const wb = XLSX.read(await f.arrayBuffer()), rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], {defval: ''});
     const headers = []; rows.forEach(r => Object.keys(r).forEach(k => { if (!headers.includes(k)) headers.push(k); }));
@@ -3816,7 +3815,7 @@ async function payOut(pid, m, rest) {
 }
 
 // ----- план продаж, неликвид -----
-async function repPlan(r, m, shop) {
+async function repPlan(r, m, shop, rb = RB) {
   const mgr = isOwner() || can('reports');
   const [plans, d] = await Promise.all([q(sb.from('sales_plans').select('*').eq('month', m)), q(sb.rpc('calc_daily', {p_month: m, p_shop: shop}))]);
   const net = {};
@@ -3832,17 +3831,17 @@ async function repPlan(r, m, shop) {
     if (sp && mgr) h += `<div class="card"><b>${esc(s.name)}</b>${bar(net['s|' + s.id] || 0, +sp.amount)}</div>`;
     mine.forEach(p => { h += `<div class="card"><b>${esc(pName(p.profile_id))}</b> <small class="muted">${esc(s.name)}</small>${bar(net['p|' + s.id + '|' + p.profile_id] || 0, +p.amount)}</div>`; });
   });
-  RB.innerHTML = h || '<div class="card"><p class="muted">План на этот месяц не задан. Владелец задаёт его в Настройках → План.</p></div>';
+  rb.innerHTML = h || '<div class="card"><p class="muted">План на этот месяц не задан. Владелец задаёт его в Настройках → План.</p></div>';
 }
-async function repDead() {
+async function repDead(rb = RB) {
   const days = ruleNum('dead_days', 60);
   const d = await q(sb.rpc('dead_stock', {p_days: days}));
-  RB.innerHTML = `<div class="card"><b>🧊 Неликвид</b><p class="muted">Есть на остатке, но не продавалось и не поступало более ${days} дн. (срок в Настройки → Правила).</p>` +
+  rb.innerHTML = `<div class="card"><b>🧊 Неликвид</b><p class="muted">Есть на остатке, но не продавалось и не поступало более ${days} дн. (срок в Настройки → Правила).</p>` +
     tbl(['Бутик', 'Товар', 'Шт', 'Последняя продажа', 'По прайсу'], d.map(x => [shopName(x.shop_id), vname(S.vBy[x.variant_id]), Number(x.qty), x.last_sale_at ? fmtT(x.last_sale_at) : 'не было', x.qty * +x.retail_price]), {money: [4], sum: [2, 4], name: 'nelikvid'}) + '</div>';
 }
 
 // ----- отчёт для закупки -----
-async function repBuy() {
+async function repBuy(rb = RB) {
   const r = S.rp, days = r.bdays ??= 90, view = r.bview ??= 'model', shop = r.shop;
   const from = new Date(Date.now() - days * 864e5).toISOString();
   const [si, ri] = await Promise.all([
@@ -3888,7 +3887,7 @@ async function repBuy() {
       .map(x => [x.p.name + (x.p.color ? ' · ' + x.p.color : '') + ' #' + x.p.code, x.sd, x.st, Math.round(x.sd / ((x.sd + x.st) || 1) * 100), x.parts.join(' · '), verdict(x.sd, x.st)]);
     note = 'Что дозаказывать, что не докупать, что залежалось. «Размеры» — сколько продано / сколько осталось.';
   }
-  RB.innerHTML = `<div class="card"><b>🛒 Отчёт для закупки</b>
+  rb.innerHTML = `<div class="card"><b>🛒 Отчёт для закупки</b>
     <p class="muted">${note} Учтены продажи за период минус возвраты. «Хватит на» считается по средней скорости продаж.</p>
     <label>Период</label><select onchange="S.rp.bdays=+this.value;T.rep()">${[30, 60, 90, 180, 365].map(d => `<option value="${d}" ${d === days ? 'selected' : ''}>последние ${d} дн.</option>`).join('')}</select>
     <div class="chips" style="margin-top:8px">${[['model', 'По моделям'], ['size', 'По размерам'], ['cat', 'По категориям']].map(([k, n]) => `<button class="ghost" style="${view === k ? 'background:var(--brand);color:var(--on-brand)' : ''}" onclick="S.rp.bview='${k}';T.rep()">${n}</button>`).join('')}</div></div>
@@ -4230,7 +4229,7 @@ function npadSet(m) { try { if (m) localStorage.setItem('btq_npad', m); else loc
     else if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); const t = T0; npadClose(); try { t.blur(); } catch (x) {} }
   }, true);
 })();
-const APP_VER = 106;
+const APP_VER = 107;
 // проверка версии: если на сайте sw.js новее, чем эта страница, — один раз открываем страницу по адресу с номером версии (обход старой копии в CDN)
 try { fetch('sw.js?t=' + Date.now(), {cache: 'no-store'}).then(r => r.text()).then(t => {
   const m = /boutique-v(\d+)/.exec(t), v = m ? +m[1] : 0, k = 'btq_verjump_' + v;
