@@ -1,4 +1,4 @@
-const C='boutique-v108';
+const C='boutique-v109';
 const CDN=['https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2','https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js','https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js','https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js'];
 self.addEventListener('install',e=>{
   self.skipWaiting();
