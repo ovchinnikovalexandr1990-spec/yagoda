@@ -367,6 +367,17 @@ const stockOf = (sh, v) => Math.max(0, rawStockOf(sh, v) - heldQtyOf(sh, v));
 const shopQty = (pid, sh) => (S.vOf[pid] || []).reduce((a, v) => a + stockOf(sh, v.id), 0);
 
 const dk = k => k + '_' + (S.me ? S.me.id : '');
+const uuid4 = () => window.crypto && crypto.randomUUID ? crypto.randomUUID() : ([1e7] + -1e3 + -4e3 + -8e3 + -1e11).replace(/[018]/g, c => (c ^ Math.random() * 16 >> c / 4).toString(16));
+// ключ повтора: если связь оборвалась после отправки, повторное нажатие с теми же данными сервер второй раз не проведёт
+const strHash = t => { let a = 5381, b = 52711; for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); a = (a * 33) ^ c; b = (b * 31) ^ c; } return (a >>> 0).toString(36) + (b >>> 0).toString(36) + t.length; };
+const opAll = () => { try { return JSON.parse(localStorage.getItem(dk('btq_opk')) || '{}') || {}; } catch (e) { return S.opk || {}; } };
+const opSet = m => { S.opk = m; try { localStorage.setItem(dk('btq_opk'), JSON.stringify(m)); } catch (e) {} };
+function opKey(name, data, minutes) {
+  const m = opAll(), sig = strHash(JSON.stringify(data)), o = m[name];
+  if (o && o.sig === sig && Date.now() - o.at < minutes * 6e4) return o.key;
+  m[name] = {key: uuid4(), sig, at: Date.now()}; opSet(m); return m[name].key;
+}
+function opDone(name) { const m = opAll(); Object.keys(m).forEach(k => { if (k === name || k.startsWith(name + '#')) delete m[k]; }); opSet(m); }
 function saveDrafts() {
   S.saleKey = null;
   try {
@@ -396,7 +407,7 @@ async function loadHolds() {
   try { S.holds = (await q(sb.from('holds').select('*').order('created_at', {ascending: false}))).map(mapHold); }
   catch (e) { console.error(e); }
   try { S.bookings = await q(sb.from('bookings').select('*').eq('status', 'active').order('until_at')); S.bkOn = true; }
-  catch (e) { S.bookings = []; S.bkOn = false; }
+  catch (e) { if (isNetErr(e)) return; S.bookings = []; S.bkOn = false; }   // обрыв связи: брони на экране не теряем
   if (S.bk && !S.bookings.some(b => b.id === S.bk)) S.bk = null;
   bkWarn();
 }
@@ -581,15 +592,21 @@ const idb = (() => {
 const offq = () => (S.offAll || []).filter(x => S.me && x.uid === S.me.id);
 async function offLoad() { try { S.offAll = (await idb.get('queue')) || []; } catch (e) { S.offAll = S.offAll || []; } }
 async function offPersist() { try { await idb.set('queue', S.offAll); } catch (e) { console.error(e); toast('Не удалось сохранить очередь на компьютере', true); } }
-const SNAP_KEYS = ['shops', 'cats', 'methods', 'tiers', 'sbon', 'profiles', 'levels', 'perms', 'permDef', 'cfg', 'set', 'products', 'variants', 'stock', 'heldMap', 'holds', 'clients', 'act'];
+const SNAP_KEYS = ['shops', 'cats', 'methods', 'tiers', 'sbon', 'profiles', 'levels', 'perms', 'permDef', 'cfg', 'set', 'products', 'variants', 'stock', 'heldMap', 'holds', 'clients', 'act', 'shiftShop'];
 async function saveSnap() {
   if (!S.me || S.offline || S.offlineBoot) return;
   const d = {}; SNAP_KEYS.forEach(k => d[k] = S[k]);
   try { await idb.set('snap_' + S.me.id, {at: Date.now(), me: S.me, data: d}); } catch (e) {}
 }
+// сотрудник двух бутиков продаёт из того, где сегодня отметил выход
+const shiftShopId = () => S.shiftShop && S.shiftShop.day === today() && myShopIds().includes(S.shiftShop.shop) ? S.shiftShop.shop : null;
+async function loadShiftShop() {
+  S.shiftShop = null; if (isOwner() || !multiShop()) return;
+  try { const r = (await q(sb.from('shifts').select('shop_id').eq('profile_id', S.me.id).eq('work_date', today()).limit(1)))[0]; if (r) S.shiftShop = {day: today(), shop: r.shop_id}; } catch (e) { console.error(e); }
+}
 function initSaleState() {
   const m0 = (S.methods || []).find(m => m.active && !m.is_bonus) || (S.methods || [])[0] || {};
-  S.sale = {shop: S.me.shop_id || (myShopList()[0] || (S.shops || [])[0] || {}).id, seller: '', online: false, free: false, delivery: '', note: '', date: '', pays: [{method: m0.id, amount: 0}]};
+  S.sale = {shop: shiftShopId() || S.me.shop_id || (myShopList()[0] || (S.shops || [])[0] || {}).id, seller: '', online: false, free: false, delivery: '', note: '', date: '', pays: [{method: m0.id, amount: 0}]};
 }
 async function offlineBoot() {
   let uid = null;
@@ -653,7 +670,7 @@ async function offlineSale(args) {
   args.p_items.forEach(i => { const k = args.p_shop + '|' + i.variant_id; S.stock[k] = Math.max(0, (S.stock[k] || 0) - i.qty); });
   const m0 = s.pays[0].method;
   Object.assign(S.sale, {online: false, free: false, delivery: '', note: '', date: '', pays: [{method: m0, amount: 0}]});
-  S.saleClient = null; S.loy = null; S.sale.bonus = 0; S.saleKey = null;
+  S.saleClient = null; S.loy = null; S.sale.bonus = 0; S.saleKey = null; S.exch = null;
   S.cart = []; saveDrafts(); saveSnap();
   toast('Нет связи: продажа сохранена на компьютере и отправится сама (в очереди: ' + offq().filter(x => x.status === 'pending').length + ')');
   render();
@@ -717,7 +734,8 @@ async function loadRefs() {
   S.set = {}; sets.forEach(r => S.set[r.key] = Number(r.value));
   await Promise.all([loadCatalog(), refreshStock(), loadClients(), loadAct()]);
   const m0 = methods.find(m => m.active && !m.is_bonus) || methods[0] || {};
-  S.sale = {shop: S.me.shop_id || (myShopList()[0] || shops[0] || {}).id, seller: '', online: false, free: false, delivery: '', note: '', date: '', pays: [{method: m0.id, amount: 0}]};
+  await loadShiftShop();
+  S.sale = {shop: shiftShopId() || S.me.shop_id || (myShopList()[0] || shops[0] || {}).id, seller: '', online: false, free: false, delivery: '', note: '', date: '', pays: [{method: m0.id, amount: 0}]};
   saveSnap();
 }
 
@@ -952,7 +970,7 @@ function scanEnter(el, mode) {
   const code = bcFix(el.value); if (!code || !(S.bcMap[code.toLowerCase()] || S.products.some(p => String(p.code).toLowerCase() === code.toLowerCase()))) return;
   el.value = ''; psearchD.cancel(); scanCode(code, mode); psearch('', mode);
 }
-const saleShop = () => canOther() ? S.sale.shop : S.me.shop_id;
+const saleShop = () => canOther() || multiShop() ? S.sale.shop : S.me.shop_id;
 function openSizes(pid, mode) {
   const p = S.pBy[pid], vs = S.vOf[pid] || []; let body;
   if (!vs.length) body = '<p class="muted">У товара нет размеров.</p>';
@@ -1022,22 +1040,26 @@ T.today = async () => {
   const [sl, rt] = await Promise.all([
     all(() => sb.from('sales').select('id,total,shop_id,sold_at').gte('sold_at', since + 'T00:00:00+05:00').order('id')),
     all(() => sb.from('returns').select('id,amount,shop_id,returned_at').gte('returned_at', since + 'T00:00:00+05:00').order('id'))]);
-  let bkAll = []; try { bkAll = await all(() => sb.from('bookings').select('id,amount,shop_id,created_at,status').neq('status', 'refunded').gte('created_at', since + 'T00:00:00+05:00').order('id')); } catch (e) {}
-  const bkIn = (a, b, sh) => bkAll.filter(x => (!sh || x.shop_id === sh) && ids.includes(x.shop_id) && almDay(x.created_at) >= a && almDay(x.created_at) <= b).reduce((z, x) => z + +x.amount, 0);
+  // бронь считается в день оплаты, возврат денег за неё — в день возврата
+  let bkAll = [], bkRet = [];
+  try { [bkAll, bkRet] = await Promise.all([all(() => sb.from('bookings').select('id,amount,shop_id,created_at').gte('created_at', since + 'T00:00:00+05:00').order('id')),
+    all(() => sb.from('bookings').select('id,amount,shop_id,closed_at').eq('status', 'refunded').gte('closed_at', since + 'T00:00:00+05:00').order('id'))]); } catch (e) {}
+  const bkSumIn = (l, f, a, b, sh) => l.filter(x => (!sh || x.shop_id === sh) && ids.includes(x.shop_id) && almDay(x[f]) >= a && almDay(x[f]) <= b).reduce((z, x) => z + +x.amount, 0);
+  const bkIn = (a, b, sh) => bkSumIn(bkAll, 'created_at', a, b, sh) - bkSumIn(bkRet, 'closed_at', a, b, sh);
   const net = (a, b, sh) => sl.filter(x => (!sh || x.shop_id === sh) && ids.includes(x.shop_id) && almDay(x.sold_at) >= a && almDay(x.sold_at) <= b).reduce((z, x) => z + +x.total, 0)
     - rt.filter(x => (!sh || x.shop_id === sh) && ids.includes(x.shop_id) && almDay(x.returned_at) >= a && almDay(x.returned_at) <= b).reduce((z, x) => z + +x.amount, 0);
   const cnt = (a, b) => sl.filter(x => ids.includes(x.shop_id) && almDay(x.sold_at) >= a && almDay(x.sold_at) <= b).length;
   const periods = [['Сегодня', t0, t0, yst, yst, 'вчера'], ['Эта неделя (с понедельника)', wk0, t0, pwk0, pwk1, 'прошлая за то же время'], ['Этот месяц', m0 + '-01', t0, pm + '-01', pm1, 'прошлый за то же время']];
   const statCard = ([title, a, b, pa, pb, lab]) => `<div class="card stat"><b>${title}</b><span class="big">${fmt(net(a, b))}</span>
     <div>${deltaHtml(net(a, b), net(pa, pb), lab)}</div><div class="muted">Чеков: <b>${cnt(a, b)}</b></div>
-    ${bkIn(a, b) > 0 ? `<div class="muted">🎟 Брони: <b>${fmt(bkIn(a, b))}</b></div>` : ''}
+    ${bkIn(a, b) ? `<div class="muted">🎟 Брони: <b>${fmt(bkIn(a, b))}</b></div>` : ''}
     ${shops.length > 1 ? shops.map(x => `<div class="flex" style="margin-top:4px"><span class="grow muted">${esc(x.name)}</span><b>${fmt(net(a, b, x.id))}</b></div>`).join('') : ''}</div>`;
   // наличные в кассе
   let cashH = '';
   if (can('cash')) { try { const cr = await q(sb.rpc('cash_report', {p_from: t0, p_to: t0})); const rows = cr.filter(x => ids.includes(x.shop_id));
     cashH = `<div class="card"><b>💵 В кассе сейчас</b>${rows.map(x => `<div class="flex" style="margin-top:4px"><span class="grow">${esc(x.shop_name)}</span><b class="${+x.closing < 0 ? 'dn' : ''}">${fmt(x.closing)}</b></div>`).join('')}</div>`; } catch (e) {} }
   // требует внимания
-  const att = [], add = (n, text, onclk, y) => { if (n > 0) att.push(`<div class="att" onclick="${onclk}"><div class="n ${y ? 'y' : ''}">${n}</div><div class="grow">${text}</div><span class="muted">›</span></div>`); };
+  let bs = null; const att = [], add = (n, text, onclk, y) => { if (n > 0) att.push(`<div class="att" onclick="${onclk}"><div class="n ${y ? 'y' : ''}">${n}</div><div class="grow">${text}</div><span class="muted">›</span></div>`); };
   await Promise.all([loadPq(), loadHolds()]);
   add(can('enter_cost') ? (S.pq || []).length : 0, 'товаров ждут цены', 'pqOpen()');
   if (can('confirm_shifts')) { try { const sh = await q(sb.from('shifts').select('id').eq('confirmed', false)); add(sh.length, 'выходов ждут подтверждения', "go('shifts')", true); } catch (e) {} }
@@ -1050,7 +1072,8 @@ T.today = async () => {
   add(S.products.filter(p => p.active && !p.needs_price && isLow(p)).length, 'моделей почти закончились', "S.lowOnly=true;go('stock')", true);
   if (isOwner()) {
     add(S.profiles.filter(x => !x.role).length, 'новых сотрудников ждут роли', "S.st='staff';go('set')");
-    let lb = ''; try { lb = localStorage.getItem('btq_last_backup') || ''; } catch (e) {}
+    try { bs = await q(sb.rpc('backup_status')); } catch (e) {}
+    const w = bkpWarn(bs); if (w) att.unshift(`<div class="att" onclick="S.st='data';go('set')"><div class="n">!</div><div class="grow">${w}</div><span class="muted">›</span></div>`);
   }
   // списания за месяц
   let woH = '';
@@ -1063,20 +1086,29 @@ T.today = async () => {
   const quick = `<div class="card"><div class="flex" style="flex-wrap:wrap;gap:6px">${[['sale', '🛒 Продажа'], ['recv', '📥 Приход'], ['sales', '🧾 Чеки'], ['count', 'Списание']].filter(([k]) => tabsFor().some(t => t[0] === k)).map(([k, n]) => `<button class="ghost" style="margin:0" onclick="go('${k}')">${n}</button>`).join('')}</div></div>`;
   if (S.tab !== 'today') return;
   $('#view').innerHTML = helpCard() + `<div class="card span" style="background:transparent;box-shadow:none;padding:0 4px"><b style="font-size:18px">🏠 Сегодня, ${dmy(t0)}</b></div>` + periods.map(statCard).join('') + chart + cashH +
-    (att.length ? `<div class="card"><b>❗ Требует внимания</b>${att.join('')}</div>` : '<div class="card"><b>✅ Всё в порядке</b><p class="muted" style="margin:4px 0 0">Срочных дел нет.</p></div>') + woH + quick;
+    (att.length ? `<div class="card"><b>❗ Требует внимания</b>${att.join('')}</div>` : '<div class="card"><b>✅ Всё в порядке</b><p class="muted" style="margin:4px 0 0">Срочных дел нет.</p></div>') + woH + quick + (bs ? `<p class="muted span" style="margin:4px 8px">${bkpLine(bs)}</p>` : '');
 };
+// ночная копия базы: когда удалась последняя и что случилось, если не удалась
+const bkpLine = b => '💾 Последняя копия базы: <b>' + (b && b.ok_at ? fmtT(b.ok_at) : 'не найдено') + '</b>';
+function bkpWarn(b) {
+  if (!b) return '';
+  const old = !b.ok_at || Date.now() - +new Date(b.ok_at) > 30 * 36e5; if (b.last_ok !== false && !old) return '';
+  const why = /quota/i.test(b.last_note || '') ? 'на Google Диске кончилось место' : /token|invalid_grant/i.test(b.last_note || '') ? 'нет доступа к Google Диску' : b.last_ok === false ? 'ошибка при сохранении' : 'ночная копия не запускалась';
+  return 'Копия базы не сохранилась: ' + why + '. Последняя удачная: ' + (b.ok_at ? fmtT(b.ok_at) : 'не найдено');
+}
 
 T.sale = () => {
   const s = S.sale, ow = canOther(), sh = saleShop();
-  const sellers = S.profiles.filter(p => ['seller', 'admin'].includes(p.role) && p.active && (isOwner() || myShopIds().includes(p.shop_id)));
+  const sellers = S.profiles.filter(p => ['seller', 'admin'].includes(p.role) && p.active && (isOwner() || [p.shop_id, ...(p.extra_shops || [])].some(x => myShopIds().includes(x))));
   const free = S.set.free_delivery_from || 30000, tot = cartTotal();
   const activeHold = S.holds.find(h => h.id === S.activeHoldId);
   $('#view').innerHTML = `
   <div id="pqb">${pqHtml()}</div><div id="chkw"></div>${helpCard()}${lastSaleHtml()}${newHtml()}
   ${activeHold ? `<div class="card" style="border:2px solid #d97706;background:var(--warn-bg2)"><div class="flex"><div class="grow"><b>📌 Выкуп брони: ${esc(activeHold.client)}</b><div class="muted">Тел: ${esc(activeHold.phone || '—')}${activeHold.deposit ? ' · Задаток: ' + fmt(activeHold.deposit) : ''}</div></div><button class="ghost" onclick="S.activeHoldId=null;S.bk=null;S.cart=[];saveDrafts();T.sale()">Отмена</button></div></div>` : ''}
-  ${bkSaleCard()}
+  ${bkSaleCard()}${exchHtml()}
   <div class="card sale-left">${ow ? `<div class="two"><div><label>Бутик</label><select onchange="S.sale.shop=this.value;S.cart=[];S.activeHoldId=null;S.bk=null;saveDrafts();T.sale()">${opts(myShopList(), sh)}</select></div>
     <div><label>Продавец (в зачёт премии)</label><select onchange="S.sale.seller=this.value">${opts(sellers, curSeller(), x => x.full_name + ' (' + shopName(x.shop_id) + ')')}</select></div></div>`
+    : multiShop() ? `<label>Бутик</label><select onchange="S.sale.shop=this.value;S.cart=[];S.activeHoldId=null;S.bk=null;saveDrafts();T.sale()">${opts(myShopList(), sh)}</select>`
     : `<p class="muted" style="margin:0 0 6px">Бутик: <b>${esc(shopName(sh))}</b></p>`}
     ${searchBoxHtml('sale')}</div>
   ${loyBlockHtml()}
@@ -1091,10 +1123,10 @@ T.sale = () => {
     ${S.cart.length && !S.activeHoldId && !S.bk ? `<button class="btn amb" style="margin-top:10px" onclick="openHoldModal()">📌 Бронь</button>` : ''}
     ${S.cart.length && !S.bk && S.bkOn && bkMine().some(b => b.shop_id === sh) ? `<button class="ghost" style="margin-top:8px" onclick="bkPick()">🎟 Зачесть платную бронь клиента</button>` : ''}
   </div>
-  <div class="card"><b>Оплата</b>
-    ${s.pays.map((p, i) => `<div class="two" style="margin-top:8px"><select onchange="S.sale.pays[${i}].method=this.value">${opts(S.methods.filter(m => !m.is_bonus && (m.active || m.id === p.method) && (methodInShop(m, sh) || m.id === p.method)), p.method)}</select>
-      <div class="flex"><input id="pa${i}" inputmode="decimal" value="${p.amount || ''}" ${s.pays.length === 1 ? 'readonly' : ''} oninput="S.sale.pays[${i}].amount=num(this.value);payAuto(${i});updTotals()">
-      ${s.pays.length > 1 ? `<button class="ghost" style="margin:0" onclick="S.sale.pays.splice(${i},1);T.sale()">✕</button>` : ''}</div></div>`).join('')}
+  <div class="card"><b>${S.exch ? 'Оплата и доплата' : 'Оплата'}</b>
+    ${s.pays.map((p, i) => p.ex ? `<div class="two" style="margin-top:8px"><div style="align-self:center">Зачёт возврата (${esc(mName(p.method))})</div><input id="pa${i}" value="${p.amount || ''}" readonly></div>` : `<div class="two" style="margin-top:8px"><select onchange="S.sale.pays[${i}].method=this.value">${opts(S.methods.filter(m => !m.is_bonus && (m.active || m.id === p.method) && (methodInShop(m, sh) || m.id === p.method)), p.method)}</select>
+      <div class="flex"><input id="pa${i}" inputmode="decimal" value="${p.amount || ''}" ${s.pays.length === 1 || (s.pays.length === 2 && s.pays[0].ex) ? 'readonly' : ''} oninput="S.sale.pays[${i}].amount=num(this.value);payAuto(${i});updTotals()">
+      ${s.pays.length > (s.pays[0].ex ? 2 : 1) ? `<button class="ghost" style="margin:0" onclick="S.sale.pays.splice(${i},1);T.sale()">✕</button>` : ''}</div></div>`).join('')}
     <button class="ghost quiet" onclick="S.sale.pays.push({method:'${s.pays[0].method}',amount:0});T.sale()" style="margin-top:6px">+ ещё способ (смешанная)</button><p id="rest" class="muted" onclick="fillRest()" style="cursor:pointer"></p></div>
   <div class="card">${fld('sale_online') ? `<label class="chk"><input type="checkbox" ${s.online ? 'checked' : ''} onchange="S.sale.online=this.checked;T.sale()"> Онлайн-продажа</label>
     ${s.online ? `<p class="muted">Бесплатная доставка от ${fmt(free)}${tot >= free ? ' — сумма подходит ✓' : ''}</p>
@@ -1119,6 +1151,7 @@ function chQty(i, d) {
 }
 function cartClear() {   // после обмена или выкупа брони сбрасываем их примечание и клиента, чтобы они не попали в следующую продажу
   S.cart = []; S.activeHoldId = null; S.bk = null;
+  if (S.exch) exchEnd();
   if (/^(Обмен|Выкуп)/.test(S.sale.note || '')) { S.sale.note = ''; S.saleClient = null; S.loy = null; S.sale.bonus = 0; }
   saveDrafts(); T.sale();
 }
@@ -1128,6 +1161,22 @@ function holdDep() {
   const h = S.activeHoldId && (S.holds || []).find(x => x.id === S.activeHoldId); if (!h || !(h.deposit > 0)) return null;
   const m = S.methods.find(x => x.id === h.depositMethod) || S.methods.find(x => x.is_cash && !x.is_bonus); if (!m) return null;
   return {h, method: m, amount: Math.min(h.deposit, Math.max(0, cartTotal() - bonusUsed()))};
+}
+// обмен: деньги за возвращённую вещь засчитываются в новую продажу, продавец видит только доплату или сдачу
+function exchDiff(t) {
+  if (!S.exch) return '';
+  const d = Math.round(t - S.exch.sum), m = mName(S.exch.method);
+  return d > 0 ? '. Доплата клиента: ' + fmt(d) : d < 0 ? '. Верните клиенту ' + fmt(-d) + ' (' + m + ')' : '. Без доплаты';
+}
+function exchEnd() {
+  const x = S.exch; S.exch = null; if (!x) return;
+  S.sale.pays = [{method: x.method, amount: 0}];
+  toast('Обмен отменён, возврат уже проведён. Выдайте клиенту ' + fmt(x.sum) + ' (' + mName(x.method) + ')', true);
+}
+function exchHtml() {
+  const x = S.exch; if (!x) return '';
+  return `<div class="card" style="border:2px solid #0f766e"><div class="flex"><div class="grow"><b>🔄 Обмен: зачёт за возвращённую вещь ${fmt(x.sum)}</b><div id="exl" style="font-size:17px;font-weight:700;margin-top:4px"></div></div>
+    <button class="ghost" style="margin:0" onclick="exchEnd();T.sale()">Без обмена</button></div></div>`;
 }
 function payDue() { const b = bonusUsed(), dp = holdDep(); return cartTotal() - b - (dp ? dp.amount : 0); }
 function payAuto(i) {   // два способа: остаток сам встаёт во вторую строку
@@ -1141,6 +1190,12 @@ function fillRest() {
 }
 function updTotals() {
   const t = cartTotal(), b = bonusUsed(), dp = holdDep(), dep = dp ? dp.amount : 0, due = t - b - dep, s = S.sale;
+  if (S.exch && s.pays[0] && s.pays[0].ex) {
+    s.pays[0].amount = Math.min(S.exch.sum, Math.max(0, due)); const z = $('#pa0'); if (z) z.value = s.pays[0].amount || '';
+    if (s.pays.length === 2) { s.pays[1].amount = Math.max(0, due - s.pays[0].amount); const y = $('#pa1'); if (y) y.value = s.pays[1].amount || ''; }
+    const d = Math.round(due - S.exch.sum), el = $('#exl');
+    if (el) el.textContent = !S.cart.length ? 'Выберите новую вещь' : d > 0 ? 'Доплата клиента: ' + fmt(d) : d < 0 ? 'Вернуть клиенту: ' + fmt(-d) + ' (' + mName(S.exch.method) + ')' : 'Без доплаты';
+  }
   if (s.pays.length === 1) { s.pays[0].amount = due; const i = $('#pa0'); if (i) i.value = due || ''; }
   const paid = s.pays.reduce((a, p) => a + num(p.amount), 0);
   const e = $('#tot'); if (e) e.textContent = fmt(t);
@@ -1186,14 +1241,12 @@ async function submitSale() {
       S.bk = null;
     } else {
     if (S.offline || !navigator.onLine) { await offlineSale(args); return; }
-    try { newSaleId = await q(sb.rpc('create_sale', args)); }
+    // выкуп бесплатной брони: сервер проводит продажу и снимает бронь одним действием
+    try { newSaleId = await q(sb.rpc('create_sale', Object.assign({p_hold: S.activeHoldId || null}, args))); }
     catch (e) { if (!isNetErr(e)) throw e; setOffline(true); await offlineSale(args); return; }
     }
-    if (S.activeHoldId) {
-      const hid = S.activeHoldId; S.activeHoldId = null;
-      try { await q(sb.rpc('hold_release', {p_hold: hid, p_mode: 'redeem'})); } catch (e) { console.error(e); toast('Продажа проведена, но бронь не закрылась: снимите её вручную', true); }
-    }
-    toast('Продажа проведена ✓'); S.lastSale = {id: newSaleId, total: t, at: Date.now()};
+    S.activeHoldId = null;
+    toast('Продажа проведена ✓' + exchDiff(t)); S.exch = null; S.lastSale = {id: newSaleId, total: t, at: Date.now()};
     const m0 = s.pays[0].method;
     Object.assign(S.sale, {online: false, free: false, delivery: '', note: '', date: '', pays: [{method: m0, amount: 0}]});
     S.saleClient = null; S.loy = null; S.sale.bonus = 0; loadClients();
@@ -1314,55 +1367,50 @@ async function cancelHold(id) {
   });
 }
 
+const SALES_PAGE = 100;
+function salesQuery(h, from, n) {
+  const sel = sb.from('sales').select('*,sale_items(*),sale_payments(*),returns(*,return_items(*))');
+  let qr = h.onl ? sel.eq('is_online', true).in('online_status', ['new', 'shipped']).order('sold_at', {ascending: true}).limit(300)
+    : sel.gte('sold_at', h.d1 + 'T00:00:00+05:00').lt('sold_at', nextDay(h.d2) + 'T00:00:00+05:00').order('sold_at', {ascending: false}).order('id').range(from, from + n - 1);
+  return h.shop ? qr.eq('shop_id', h.shop) : qr;
+}
+async function salesMore() {
+  await run(async () => {
+    const d = await q(salesQuery(S.hist, S.hl.length, SALES_PAGE)), seen = new Set(S.hl.map(x => x.id)), add = d.filter(x => !seen.has(x.id));
+    S.hl = S.hl.concat(add); S.hlN = Math.ceil(S.hl.length / SALES_PAGE) * SALES_PAGE; if (!d.length) S.hlAll = S.hl.length;
+    const box = $('#hmore'); if (!box) return; box.insertAdjacentHTML('beforebegin', add.map(saleCard).join('')); box.innerHTML = moreHtml();
+  });
+}
+const moreHtml = () => S.hl.length < S.hlAll ? `<button class="ghost" style="width:100%" onclick="salesMore()">Показать ещё (${S.hl.length} из ${S.hlAll})</button>` : '';
 T.sales = async () => {
   const seq = S.hseq = (S.hseq || 0) + 1;
   const h = S.hist ??= {shop: ''}, HP = perGet(h, 'day'); h.d1 = HP.from; h.d2 = HP.to;
   $('#view').innerHTML = `<div class="card">${h.onl ? '<p class="muted" style="margin:0 0 6px">Все онлайн-заказы в пути — за любой период.</p>' : perHtml('hist', 'sales')}
     <button id="onlchip" class="ghost ${h.onl ? 'on' : ''}" style="margin:8px 0 0;${h.onl ? 'background:#2563eb;color:#fff' : ''}" onclick="S.hist.onl=!S.hist.onl;T.sales()">🚚 Онлайн в пути</button>
     ${myShopIds().length > 1 ? `<label>Бутик</label><select onchange="S.hist.shop=this.value;T.sales()"><option value="">Все</option>${opts(myShopList(), h.shop)}</select>` : ''}</div><div id="hl"><p class="muted">Загрузка…</p></div>`;
-  let qr = sb.from('sales').select('*,sale_items(*),sale_payments(*),returns(*,return_items(*))')
-    .gte('sold_at', h.d1 + 'T00:00:00+05:00').lt('sold_at', nextDay(h.d2) + 'T00:00:00+05:00').order('sold_at', {ascending: false}).limit(300);
-  if (h.onl) qr = sb.from('sales').select('*,sale_items(*),sale_payments(*),returns(*,return_items(*))').eq('is_online', true).in('online_status', ['new', 'shipped']).order('sold_at', {ascending: true}).limit(300);
-  if (h.shop) qr = qr.eq('shop_id', h.shop);
-  const d = await q(qr); S.hl = d;
-  let bks = [];
-  if (!h.onl) { try { let bq = sb.from('bookings').select('*').gte('created_at', h.d1 + 'T00:00:00+05:00').lt('created_at', nextDay(h.d2) + 'T00:00:00+05:00').order('created_at', {ascending: false}).limit(300);
-    if (h.shop) bq = bq.eq('shop_id', h.shop); bks = (await q(bq)).filter(b => myShopIds().includes(b.shop_id)); } catch (e) {} }
-  const bkSum = bks.filter(b => b.status !== 'refunded').reduce((a, b) => a + Number(b.amount), 0);
-  const sum = d.reduce((a, s) => a + Number(s.total), 0);
-  const retTot = d.reduce((a, s) => a + (s.returns || []).reduce((r, x) => r + Number(x.amount), 0), 0);
-  
-  let cashTotal = 0, cardTotal = 0, bonusTotal = 0;
-  d.forEach(s => {
-    const rAmt = (s.returns || []).reduce((ra, rx) => ra + Number(rx.amount), 0);
-    const netS = Number(s.total) - rAmt;
-    (s.sale_payments || []).forEach(p => {
-      const mObj = S.methods.find(m => m.id === p.method_id);
-      const mNameLower = (mObj?.name || '').toLowerCase();
-      if (mObj && mObj.is_bonus) {
-        bonusTotal += Number(p.amount) * (netS / Number(s.total || 1));
-      } else if (mObj && mObj.is_cash) {
-        cashTotal += Number(p.amount) * (netS / Number(s.total || 1));
-      } else {
-        cardTotal += Number(p.amount) * (netS / Number(s.total || 1));
-      }
-    });
-  });
+  const pk = [h.d1, h.d2, h.shop, h.onl].join('|'); if (S.hlKey !== pk) { S.hlKey = pk; S.hlN = SALES_PAGE; }
+  // список грузится частями, сводка считается сервером по всему периоду
+  const [d, sm] = await Promise.all([q(salesQuery(h, 0, S.hlN)), h.onl ? null : q(sb.rpc('sales_summary', {p_from: h.d1, p_to: h.d2, p_shop: h.shop || null}))]);
+  S.hl = d; S.hlAll = sm ? +sm.checks : d.length;
+  const sum = sm ? +sm.sold : 0, retTot = sm ? +sm.returned : 0, retOld = sm ? +sm.returned_old : 0, bkSum = sm ? +sm.bookings - +sm.bk_refunded : 0;
+  const cashTotal = sm ? +sm.cash : 0, cardTotal = sm ? +sm.card : 0, bonusTotal = sm ? +sm.bonus : 0;
 
   if (seq !== S.hseq || !$('#hl')) return;
   $('#hl').innerHTML = (h.onl ? `<div class="card"><b>🚚 В пути: ${d.length}</b><div class="muted">Самые старые — сверху.</div></div>` : `<div class="card sum"><b>💵 Сводка за период</b>
   <span class="big">${fmt(sum - retTot)}</span>
-  <div class="muted">Итого за вычетом возвратов · Чеков: <b>${d.length}</b></div>
-  ${retTot ? `<div class="row" style="font-size:16px"><span>Продано по чекам</span><b style="font-size:18px">${fmt(sum)}</b></div><div class="row warn" style="font-size:16px"><span>Возвраты</span><b style="font-size:18px">−${fmt(retTot)}</b></div>` : ''}
+  <div class="muted">Итого за вычетом возвратов · Чеков: <b>${S.hlAll}</b></div>
+  ${retTot ? `<div class="row" style="font-size:16px"><span>Продано по чекам</span><b style="font-size:18px">${fmt(sum)}</b></div><div class="row warn" style="font-size:16px"><span>Возвраты</span><b style="font-size:18px">−${fmt(retTot)}</b></div>${retOld ? `<div class="muted">из них по чекам прошлых дней: ${fmt(retOld)}</div>` : ''}` : ''}
   ${bkSum ? `<div class="row" style="font-size:16px"><span>🎟 Брони (отдельно от чеков)</span><b style="font-size:18px">${fmt(bkSum)}</b></div>` : ''}
   <div style="margin-top:8px"><div class="row"><span>Наличные</span><b>${fmt(cashTotal)}</b></div><div class="row"><span>Безнал / Kaspi</span><b>${fmt(cardTotal)}</b></div>${bonusTotal ? `<div class="row"><span>Бонусами</span><b>${fmt(bonusTotal)}</b></div>` : ''}</div></div>`) +
-  (d.map(s => {
-    const ret = (s.returns || []).reduce((a, r) => a + Number(r.amount), 0);
+  (d.map(saleCard).join('') + `<div id="hmore">${moreHtml()}</div>` || '');
+  if (!d.length) $('#hl').insertAdjacentHTML('beforeend', '<p class="muted">Продаж нет</p>');
+};
+function saleCard(s) {
     return `<div class="card"><div class="flex"><b>${fmt(s.total)}</b><span class="grow"></span><small class="muted">${fmtT(s.sold_at)} · ${esc(shopName(s.shop_id))} · 👤 ${esc(pName(s.seller_id) || '—')}</small></div>
     ${s.client_id ? `<div class="muted">🙋 ${esc(clientLabel(s.client_id))}</div>` : ''}
     ${groupItems(s.sale_items).map(it => `<div>${esc(vname(S.vBy[it.vid]))} × ${it.qty} — ${fmt(it.price)}</div>`).join('')}
     <div class="muted">${s.sale_payments.map(p => esc(mName(p.method_id)) + ' ' + fmt(p.amount)).join(' + ')}</div>
-    ${ret ? `<div class="warn">Возврат: −${fmt(ret)}</div>` : ''}
+    ${(s.returns || []).map(r => `<div class="warn">Возврат ${fmtT(r.returned_at)}: −${fmt(r.amount)}${r.method_id ? ' (' + esc(mName(r.method_id)) + ')' : ''}</div>`).join('')}
     ${s.reassigned_at ? `<div class="muted">🔀 Перераспределено: ${esc(s.reassign_note || '')}${s.orig_seller_id ? ' (был: ' + esc(pName(s.orig_seller_id)) + ')' : ''}</div>` : ''}
     ${s.is_online ? onlineBlock(s) : ''}
     <div>
@@ -1372,8 +1420,7 @@ T.sales = async () => {
       ${can('returns') ? `<button class="ghost" onclick="retForm('${s.id}')">↩ Возврат</button>` : ''}
       ${can('cancel_sale') || (ruleNum('seller_cancel_minutes', 0) > 0 && s.seller_id === S.me.id && (Date.now() - +new Date(s.sold_at)) / 6e4 <= ruleNum('seller_cancel_minutes', 0)) ? `<button class="ghost danger" onclick="cancelSale('${s.id}')">✕ Отменить</button>` : ''}
     </div></div>`;
-  }).join('') || '<p class="muted">Продаж нет</p>');
-};
+}
 
 const groupItems = items => { const g = {}; (items || []).forEach(i => { const k = i.variant_id + '|' + i.price; (g[k] ??= {vid: i.variant_id, price: i.price, qty: 0}).qty += i.qty; }); return Object.values(g); };
 
@@ -1457,12 +1504,26 @@ function retForm(sid, onl) {
   const g = {};
   s.sale_items.forEach(i => { const k = i.variant_id + '|' + i.price; const o = (g[k] ??= {vid: i.variant_id, price: i.price, parts: [], left: 0}); const l = i.qty - (done[i.id] || 0); o.parts.push({id: i.id, left: l}); o.left += l; });
   S.rg = Object.values(g); S.rsale = sid; S.rLeft = S.rg.reduce((a, x) => a + x.left, 0);
-  modal(`<h3>↩ Возврат${onl ? ' онлайн-заказа' : ''}</h3>${onl ? '<p class="muted">Все позиции уже отмечены. Если вернулась только часть — уменьшите количество.</p>' : ''}
+  // доля чека, оплаченная бонусами, вернётся бонусами; остальное деньгами
+  const pp = s.sale_payments || [], isB = p => (S.methods.find(m => m.id === p.method_id) || {}).is_bonus, bon = pp.filter(isB).reduce((a, p) => a + +p.amount, 0);
+  S.rShare = +s.total > 0 ? 1 - bon / +s.total : 0;
+  const used = pp.filter(p => !isB(p)).sort((a, b) => b.amount - a.amount), ms = S.methods.filter(m => !m.is_bonus && (used.some(p => p.method_id === m.id) || (m.active && methodInShop(m, s.shop_id))));
+  const m0 = (used[0] || ms.find(m => m.is_cash) || ms[0] || {}), mSel = m0.method_id || m0.id;
+  modal(`<div onchange="retSum()"><h3>↩ Возврат${onl ? ' онлайн-заказа' : ''}</h3>${onl ? '<p class="muted">Все позиции уже отмечены. Если вернулась только часть — уменьшите количество.</p>' : ''}
     ${S.rg.map((x, i) => `<div class="item"><b>${esc(vname(S.vBy[x.vid]))}</b> — ${fmt(x.price)}
     <div class="flex" style="margin-top:6px"><label class="grow" style="margin:0">Количество (макс. ${x.left})</label>
     ${x.left ? qtySelectHtml('rr' + i, onl ? x.left : 0, x.left) : '<span class="muted">возвращено</span>'}</div></div>`).join('')}
+    <div class="total" style="text-align:left;margin:10px 0 4px">Выдать клиенту: <span id="rsum">${fmt(0)}</span></div><div id="rbon" class="muted"></div>
+    <label>Чем возвращаем деньги</label><select id="rmet">${opts(ms, mSel)}</select>${used.length > 1 ? `<p class="muted" style="margin:4px 0 0">В чеке платили: ${used.map(p => esc(mName(p.method_id)) + ' ' + fmt(p.amount)).join(' + ')}</p>` : ''}
     <label>Комментарий${ruleOn('comment_on_return') ? ' *' : ''}</label><input id="rnote"><button class="btn" onclick="doReturn()">Провести возврат</button>
-    <button class="btn amb" style="margin-top:8px" onclick="doReturn(true)">🔄 Обмен: вернуть и продать другое</button>`);
+    <button class="btn amb" style="margin-top:8px" onclick="doReturn(true)">🔄 Обмен: вернуть и продать другое</button></div>`);
+  retSum();
+}
+function retSum() {
+  const full = S.rg.reduce((a, x, i) => { const el = $('#rr' + i); return a + (el ? Math.min(parseInt(el.value) || 0, x.left) : 0) * x.price; }, 0), money = Math.round(full * S.rShare);
+  const e = $('#rsum'); if (e) e.textContent = fmt(money);
+  const b = $('#rbon'); if (b) b.textContent = full - money > 0.5 ? 'Ещё ' + fmt(full - money) + ' вернётся бонусами' : '';
+  return money;
 }
 async function doReturn(exchange) {
   const items = [];
@@ -1472,18 +1533,24 @@ async function doReturn(exchange) {
   });
   if (!items.length) return toast('Укажите количество', true);
   if (ruleOn('comment_on_return') && !$('#rnote').value.trim()) return toast('Укажите причину возврата', true);
-  const sale0 = S.hl.find(x => x.id === S.rsale);
+  const sale0 = S.hl.find(x => x.id === S.rsale), money = retSum(), met = $('#rmet').value;
   await run(async () => {
-    await q(sb.rpc('create_return', {p_sale: S.rsale, p_items: items, p_note: $('#rnote').value || (exchange ? 'Обмен' : null)}));
-    closeModal(); toast('Возврат оформлен ✓'); await refreshStock();
+    await q(sb.rpc('create_return', {p_sale: S.rsale, p_items: items, p_note: $('#rnote').value || (exchange ? 'Обмен' : null), p_method: money > 0 && met ? met : null}));
+    closeModal(); toast('Возврат оформлен ✓' + (!exchange && money > 0 ? ' Выдайте клиенту ' + fmt(money) + ' (' + mName(met) + ')' : '')); await refreshStock();
     if (S.rOnl === S.rsale && !exchange && items.reduce((a, x) => a + x.qty, 0) >= S.rLeft) { try { await q(sb.rpc('set_online_status', {p_sale: S.rsale, p_status: 'returned'})); } catch (e) { toast('Возврат проведён, но статус не обновился: выполните schema_patch12.sql', true); } }
     S.rOnl = null;
-    if (exchange) { S.sale.note = 'Обмен (возврат по чеку от ' + fmtT(sale0.sold_at) + ')'; S.cart = []; if (canOther() && sale0.shop_id) S.sale.shop = sale0.shop_id; S.saleClient = sale0.client_id || null; S.loy = null; S.sale.bonus = 0; if (S.saleClient) loadLoy().then(() => { if (S.tab === 'sale') T.sale(); }); saveDrafts(); go('sale'); } else T.sales();
+    if (exchange) { S.sale.note = 'Обмен (возврат по чеку от ' + fmtT(sale0.sold_at) + ')'; S.cart = []; if ((canOther() || multiShop()) && sale0.shop_id) S.sale.shop = sale0.shop_id;
+      if (money > 0) { S.exch = {sum: money, method: met}; S.sale.pays = [{method: met, amount: 0, ex: true}, {method: met, amount: 0}]; } S.saleClient = sale0.client_id || null; S.loy = null; S.sale.bonus = 0; if (S.saleClient) loadLoy().then(() => { if (S.tab === 'sale') T.sale(); }); saveDrafts(); go('sale'); } else T.sales();
   });
 }
 async function cancelSale(id) {
   if (!confirm('Отменить продажу?')) return;
-  await run(async () => { await q(sb.rpc('cancel_sale', {p_sale: id})); toast('Отменено'); await refreshStock(); T.sales(); });
+  await run(async () => {
+    const was = new Set((S.bookings || []).map(b => b.id));
+    await q(sb.rpc('cancel_sale', {p_sale: id})); await refreshStock();
+    const bk = (S.bookings || []).find(b => !was.has(b.id) && +new Date(b.created_at) < Date.now() - 3000);
+    toast(bk ? 'Чек отменён, платная бронь ' + bkNo(bk.num) + ' снова действует' : 'Отменено'); T.sales();
+  });
 }
 
 T.stock = () => {
@@ -1516,8 +1583,8 @@ async function submitMove() {
   const m = S.mv; if (!m.items.length) return toast('Добавьте товар', true);
   const autoNote = `Из ${shopName(m.from)} в ${shopName(m.to)} (${S.me.full_name})` + ($('#mvnote').value ? ': ' + $('#mvnote').value : '');
   await run(async () => {
-    await q(sb.rpc('create_transfer', {p_from: m.from, p_to: m.to, p_items: m.items.map(c => ({variant_id: c.vid, qty: c.qty})), p_note: autoNote}));
-    toast('Перемещено ✓'); m.items = []; await refreshStock(); T.move();
+    await q(sb.rpc('create_transfer', {p_from: m.from, p_to: m.to, p_items: m.items.map(c => ({variant_id: c.vid, qty: c.qty})), p_note: autoNote, p_key: opKey('move', [m.from, m.to, m.items], 30)}));
+    opDone('move'); toast('Перемещено ✓'); m.items = []; await refreshStock(); T.move();
   });
 }
 
@@ -1631,12 +1698,12 @@ async function submitRecv() {
       variant_id: c.vid, shop_id: r.shop, qty: c.qty,
       unit_cost: c.cost, unit_cargo: unitCargo, received_at: r.date, note: r.note || null, supplier_id: r.sup || null, doc_id: docId
     }));
-    await q(sb.rpc('receive_stock', {p_rows: rows}));
+    await q(sb.rpc('receive_stock', {p_rows: rows, p_key: opKey('recv', rows.map(x => ({...x, doc_id: 0})), 720)}));
     if (can('enter_cost')) for (const g of (r.groups || [])) {
       const pr = Number(g.price) || 0, pp = S.pBy[g.pid];
       if (pr > 0 && pp && (pr !== +pp.retail_price || pp.needs_price)) { await q(sb.from('products').update({retail_price: pr, needs_price: false}).eq('id', g.pid)); pp.retail_price = pr; pp.needs_price = false; }
     }
-    S.rcDocs = []; S.rcDocId = null;
+    opDone('recv'); S.rcDocs = []; S.rcDocId = null;
     S.lastRecv = {shopId: r.shop, models: (r.groups || []).filter(g => Object.values(g.qtys || {}).some(n => parseInt(n) > 0)).length, qty: totalQty, list: flat.map(x => ({vid: x.vid, qty: x.qty}))};
     const noCost = can('enter_cost') ? flat.filter(c => !(c.cost > 0)).length : 0;
     toast(noCost ? '⏳ Приход оформлен, но закупка не указана у ' + noCost + ' поз. Внесите её в «Ждут цены и закупки»' : 'Приход оформлен ✓');
@@ -1727,11 +1794,17 @@ function editBatchModal(bid) {
   <button class="btn" onclick="saveBatchEdit('${b.id}')">Сохранить</button>`);
 }
 async function saveBatchEdit(bid) {
+  const b = (S.lastBatches || []).find(x => x.id === bid); if (!b) return;
+  // отправляем только то, что исправили: остаток не вернётся к старому числу, если вещь за это время продали
+  const qi = parseInt($('#ebi').value) || 0, ql = parseInt($('#ebl').value) || 0, c = num($('#ebc').value), g = num($('#ebg').value), n = $('#ebn').value.trim(), a = {};
+  if (qi !== b.qty_in) a.p_qty_in = qi;
+  if (ql !== b.qty_left) { a.p_qty_left = ql; a.p_seen_left = b.qty_left; }
+  if (c !== +b.unit_cost) a.p_cost = c;
+  if (g !== +b.unit_cargo) a.p_cargo = g;
+  if (n !== (b.note || '').trim()) a.p_note = n;
+  if (!Object.keys(a).length) { closeModal(); return toast('Изменений нет'); }
   await run(async () => {
-    await q(sb.from('batches').update({
-      qty_in: parseInt($('#ebi').value) || 0, qty_left: parseInt($('#ebl').value) || 0,
-      unit_cost: num($('#ebc').value), unit_cargo: num($('#ebg').value), note: $('#ebn').value.trim() || null, needs_cost: false
-    }).eq('id', bid));
+    await q(sb.rpc('batch_edit', {p_id: bid, ...a}));
     closeModal(); toast('Обновлено ✓'); await refreshStock(); T.recv();
   });
 }
@@ -1888,10 +1961,10 @@ function hSalary() {
 const hTrouble = extra => `<b>Если что-то не так.</b> Нет интернета — продавать можно: вверху появится «Нет связи», продажи сохранятся и уйдут сами. Возвраты, брони и список чеков работают только с интернетом.${extra || ''} Забыли PIN — новый ставит владелец. Товар не находится — проверьте бутик вверху и остаток; товар без цены продать нельзя, скажите ${extra ? 'владельцу' : 'администратору'}.`;
 const HELP = {
   seller: () => [
-    `<b>Касса.</b> В начале смены — «Касса» → «✓ Отметить мой выход». Купили что-то для магазина — «➖ Расход» (если деньги из кассы, оставьте галочку «из кассы»). В конце дня — «✅ Закрыть смену», пересчитав наличные. Не сходится — не исправляйте сами, звоните администратору.`,
+    `<b>Касса.</b> В начале смены — «Касса» → «✓ Отметить мой выход».${multiShop() ? ' Выберите бутик, в котором сегодня работаете: продажи пойдут из него.' : ''} Купили что-то для магазина — «➖ Расход» (если деньги из кассы, оставьте галочку «из кассы»). В конце дня — «✅ Закрыть смену», пересчитав наличные. Не сходится — не исправляйте сами, звоните администратору.`,
     `<b>Продажа.</b> «Продажа» → найдите товар (название, код или 📷) → размер → корзина → способ оплаты → «✓ Провести продажу». ${hDisc('seller')} Платит двумя способами — «+ ещё способ». ${hPayLine()}`,
     `<b>Бронь.</b> В корзине «📌 Бронь»: имя, телефон, срок. Без суммы — бесплатная. С суммой — платная: приложение даст номер Б-…, клиент подписывает бланк в двух экземплярах, сумму пробейте на онлайн-кассе отдельной позицией. При покупке в срок сумма идёт скидкой. Все брони — вкладка «Бронь».`,
-    `<b>Чеки и возврат.</b> «Чеки» → нужный чек → «↩ Возврат»${hRet('seller')} или «🔄 Обмен» (вернуть и сразу продать другое). ${hCancel()}`,
+    `<b>Чеки и возврат.</b> «Чеки» → нужный чек → «↩ Возврат»${hRet('seller')}: приложение покажет, сколько выдать клиенту и чем. «🔄 Обмен» — вернуть и сразу продать другое, доплату или сдачу приложение посчитает само. ${hCancel()}`,
     `<b>Ценники.</b> «Остатки» → найдите товар → «🔖 Печать ценника». Сразу стоит столько этикеток каждого размера, сколько его в вашем бутике; нужно одну — «Обнулить» и поставьте 1.`,
     hSalary(),
     hTrouble()],
@@ -1905,10 +1978,10 @@ const HELP = {
   owner: () => [
     `<b>Главный экран.</b> «Сегодня»: выручка по бутикам, наличные и «Требует внимания» — товары без цены, неподтверждённые выходы, брони на исходе, новые сотрудники без роли.`,
     `<b>Приход.</b> Вносите по одной модели: модель → размеры и количество → цена → «🔖 Печать» у этой модели → наклеили → следующая. Карго — за 1 шт. Товары от администратора без цены ждут вас на «Сегодня» → «ждут цены». Переклеить ценник на товар с полки — «Остатки» → «🔖 Печать ценника»; продавцы делают это сами.`,
-    `<b>Деньги.</b> «Касса»: изъять и внести можете только вы. «Отчёты» → «Зарплата»: зарплата всех, штрафы, авансы, премии; после выплат — «🔒 Закрыть месяц». Прибыль, маржа, закупка — там же.`,
-    `<b>Сотрудники.</b> «Настройки» → «Команда» → «Сотрудники»: логин, PIN, роль, бутик, ставка, личные права; забыли PIN — впишите новый в карточке. Схема зарплаты бутика — «Команда» → «Мотивация».`,
+    `<b>Деньги.</b> «Касса»: изъять и внести можете только вы. «Отчёты» → «Зарплата»: зарплата всех, штрафы, авансы, премии; после выплат — «🔒 Закрыть месяц». Прибыль, маржа, закупка — там же. Расходы и отмены чеков с составом — «Настройки» → «Система» → «Журнал».`,
+    `<b>Сотрудники.</b> «Настройки» → «Команда» → «Сотрудники»: логин, PIN, роль, бутик, ставка, личные права; забыли PIN — впишите новый в карточке. Сотрудника с продажами, выходами или авансами удаление только отключает. Схема зарплаты бутика — «Команда» → «Мотивация».`,
     `<b>Правила.</b> «Настройки» → «Продажи» → «Продажи»: лимиты скидок, онлайн-доставка; → «Правила»: сроки возврата, отмена чека продавцом, срок брони, наценка. Скрыть или вернуть вкладку (например «Пересчёт») — «Система» → «Глубокие».`,
-    `<b>Копия и запуск.</b> Копия базы каждую ночь уходит на Google Диск (папка «Бутики: резервные копии», последние 30); вручную — «Система» → «Данные». Перед запуском: «Настройки» → «Старт» → очистка тестовых данных → «🚀 Мы запустились».`]};
+    `<b>Копия и запуск.</b> Копия базы каждую ночь уходит на Google Диск (папка «Бутики: резервные копии», последние 30); если копия не сохранилась, «Сегодня» предупредит. Вручную — «Система» → «Данные». Перед запуском: «Настройки» → «Старт» → очистка тестовых данных → «🚀 Мы запустились».`]};
 const helpKey = () => 'btq_help_v2_' + (S.me ? S.me.id : '');
 const helpSeen = () => { try { return !!localStorage.getItem(helpKey()); } catch (e) { return false; } };
 function helpBody() { const r = S.me && S.me.role; return `<ol style="padding-left:20px;margin:8px 0">${(HELP[r] || HELP.seller)().map(x => `<li style="margin:6px 0">${x}</li>`).join('')}</ol>`; }
@@ -1921,12 +1994,12 @@ function helpCard() {
 }
 function helpDone() { try { localStorage.setItem(helpKey(), '1'); } catch (e) {} S.helpLater = true; go(S.tab); }
 const HT = {   // подсказки по вкладкам: [что можно, [вопрос, ответ]...]; s — продавец, a — админ/владелец
-  today: {a: {can: ['Главный экран: выручка за день, неделю и месяц, чеки, деньги в кассе.', 'Блок «Требует внимания» — что ждёт вашего решения: товары без цены, неподтверждённые выходы, пересчёты, зависшие онлайн-заказы.', 'Каждая карточка нажимается и ведёт в нужный раздел.'],
+  today: {a: {can: ['Главный экран: выручка за день, неделю и месяц, чеки, деньги в кассе.', 'Блок «Требует внимания» — что ждёт вашего решения: товары без цены, неподтверждённые выходы, зависшие онлайн-заказы. Владельцу — ещё и сбой ночной копии базы.', 'Каждая карточка нажимается и ведёт в нужный раздел.'],
       faq: [['Что значит «ждут цены»?', 'Товар оприходован, но владелец ещё не внёс закупку и цену. Продать его нельзя, пока цена не стоит.'], ['Почему сумма в кассе не равна выручке?', 'В кассу попадают только наличные способы оплаты. Карта, Kaspi и онлайн в наличные не идут.']]}},
   sale: {s: {can: ['Поиск товара по названию или коду, кнопка 📷 — сканер штрихкода (можно сканировать подряд, каждый товар идёт в корзину).', 'В корзине можно менять количество и цену в рамках вашей скидки, выбрать клиента и способ оплаты.', 'Смешанная оплата: «+ ещё способ». Остаток для второй суммы подставится сам.', '📌 «Бронь» — закрепить товар за клиентом. Сумма брони пустая — бесплатно. Впишите сумму — платная бронь с номером Б-0001 для бумажного бланка, при выкупе в срок сумма станет скидкой.', '🎟 «Зачесть платную бронь клиента» — если клиент с бронью берёт другую вещь: скидка тоже даётся.', 'На компьютере: F2 — поиск, F4 — оплата, Ctrl+Enter или F9 — провести продажу, Esc — закрыть окно.'],
-      faq: [['Не могу дать такую скидку', 'У каждой роли есть предел скидки на позицию (он указан в общей справке). Для большей скидки позовите администратора или владельца.'], ['Товара нет в списке', 'Проверьте магазин в верхней части, а также остаток: товар с нулевым остатком не продаётся. Новый товар без цены тоже ждёт владельца.'], ['Ошиблись после продажи', 'Откройте «Чеки» → чек → «✕ Отменить» (только сразу после продажи, пока разрешено) или «↩ Возврат».'], ['Клиент платит бонусами', 'Выберите клиента, затем в оплате способ «Бонусы». Бонусы списываются в пределах доступной суммы.'], ['Скидка по платной брони больше моего лимита', 'Это нормально: скидка по брони не входит в ваш лимит скидок. Ограничение одно — не больше суммы брони.']]},
+      faq: [['Не могу дать такую скидку', 'У каждой роли есть предел скидки на позицию (он указан в общей справке). Для большей скидки позовите администратора или владельца.'], ['Товара нет в списке', 'Проверьте магазин в верхней части, а также остаток: товар с нулевым остатком не продаётся. Новый товар без цены тоже ждёт владельца.'], ['Пишет «Товар в брони у другого клиента»', 'Вещь отложена за другим клиентом. Имя и срок — во вкладке «Бронь». Продать её можно, когда бронь снимут или выкупят.'], ['Ошиблись после продажи', 'Откройте «Чеки» → чек → «✕ Отменить» (только сразу после продажи, пока разрешено) или «↩ Возврат».'], ['Клиент платит бонусами', 'Выберите клиента, затем в оплате способ «Бонусы». Бонусы списываются в пределах доступной суммы.'], ['Скидка по платной брони больше моего лимита', 'Это нормально: скидка по брони не входит в ваш лимит скидок. Ограничение одно — не больше суммы брони.']]},
     a: {can: ['То же, что у продавца: поиск, 📷 сканер, корзина, клиент, оплата, бронь.', 'Скидку можно давать в пределах прав вашей роли (владелец задаёт в «Настройки»).', 'Акционные товары продаются по цене со скидкой автоматически.', 'Клавиши: F2 — поиск, F4 — оплата, Ctrl+Enter или F9 — провести продажу, Esc — закрыть окно.'],
-      faq: [['Как продать онлайн-заказ?', 'Заказ создаётся после оплаты. Отметьте «Онлайн», выберите способ оплаты и укажите доставку. Дальше статус меняется во вкладке «Чеки» → «Онлайн в пути».'], ['Чек напечатать или отправить?', 'После продажи нажмите «Показать чек», там печать и WhatsApp.']]}},
+      faq: [['Как продать онлайн-заказ?', 'Заказ создаётся после оплаты. Отметьте «Онлайн», выберите способ оплаты и укажите доставку. Дальше статус меняется во вкладке «Чеки» → «Онлайн в пути».'], ['Пишет «Товар в брони у другого клиента»', 'Вещь отложена за другим клиентом. Имя и срок — во вкладке «Бронь». Продать, переместить или списать её можно, когда бронь снимут или выкупят.'], ['Чек напечатать или отправить?', 'После продажи нажмите «Показать чек», там печать и WhatsApp.']]}},
   holds: {a: {can: ['Все брони одним списком, первыми — те, что заканчиваются раньше. 🎟 — платная, 📌 — бесплатная.',
         'Как оформить: наберите вещи в корзину в «Продаже» → «📌 Бронь» → ФИО, телефон, дата (время по умолчанию 21:00). Сумма брони пустая — бронь бесплатная. Вписали сумму и способ оплаты — бронь платная.',
         'Платная бронь: приложение выдаст номер Б-0001 и покажет, что вписать в бумажный бланк. Клиент расписывается в двух экземплярах. Сумму пробейте на онлайн-кассе отдельной позицией (услуга бронирования).',
@@ -1937,39 +2010,39 @@ const HT = {   // подсказки по вкладкам: [что можно, 
         '«↩ Вернуть деньги» — только по вине магазина (продали, потеряли, брак). Нужна причина и право «Возвраты».',
         '«История» — закрытые платные брони за 60 дней.',
         'Текст сообщения клиенту владелец меняет в «Настройки → Продажи → Сообщение о брони»: общий или свой для каждого бутика.'],
-      faq: [['Куда идут деньги за бронь?', 'Наличные сразу попадают в кассу (внесение). Вся сумма — доход «Услуги бронирования»: в «Сегодня» и «Чеки» отдельной строкой «🎟 Брони», в «Отчёты → Оплаты» колонкой «Брони», в «Отчёты → Брони», в прибыль и в выручку продавца для зарплаты (процент как с продажи). Возврат по вине магазина из дохода вычитается.'],
+      faq: [['Куда идут деньги за бронь?', 'Наличные сразу попадают в кассу (внесение). Вся сумма — доход «Услуги бронирования»: в «Сегодня» и «Чеки» отдельной строкой «🎟 Брони», в «Отчёты → Оплаты» колонкой «Брони», в «Отчёты → Брони», в прибыль и в выручку продавца для зарплаты (процент как с продажи). Возврат по вине магазина вычитается из дохода в день возврата.'],
         ['Клиент пришёл забрать деньги за бронь', 'Оплата брони не возвращается: это плата за услугу, клиент подписал условия на бланке. Возврат — только если вина магазина.'],
-        ['Бронь просрочена, а клиент пришёл', 'Скидка по брони уже не действует. Продайте вещь по обычной цене, если она ещё в наличии.'],
+        ['Отменили чек, по которому выкупали бронь', 'Если срок брони не вышел, она снова действует и держит вещь. Если вышел — бронь закрыта, деньги за неё можно вернуть в «Истории».'], ['Бронь просрочена, а клиент пришёл', 'Скидка по брони уже не действует. Продайте вещь по обычной цене, если она ещё в наличии.'],
         ['Долго висит бесплатная бронь', 'Позвоните клиенту из карточки или снимите бронь, тогда товар снова станет доступен.']]}},
-  sales: {s: {can: ['Список чеков за выбранный период (день, неделя, месяц, свой интервал). Если руководитель разрешил — видны продажи всего бутика, не только ваши.', 'Нажмите на чек, чтобы увидеть состав, оплату и клиента.', '«↩ Возврат» — вернуть товар из чека. «✕ Отменить» — убрать ошибочный чек, пока это разрешено.', '🧾 «Чек» — печать или отправка клиенту в WhatsApp.'],
-      faq: [['Как сделать возврат?', 'Найдите чек, откройте его, нажмите «↩ Возврат», отметьте товары и количество, подтвердите. Возврат вычтется из выручки.'], ['Не вижу кнопку «Отменить»', 'Отмена доступна только в течение разрешённого времени после продажи. Дальше оформляйте возврат.'], ['Где онлайн-заказы?', 'Блок «🚚 Онлайн в пути» вверху: смена статусов «Отправлен → Доставлен» и возврат.']]},
-    a: {can: ['Все чеки магазина за период с итогами: выручка уже за вычетом возвратов.', '«🔀 Продавец» — поменять продавца в чеке. «👤 Клиент» — привязать клиента.', '«↩ Возврат», «✕ Отменить» — для исправления ошибок.', '«🚚 Онлайн в пути» — этапы онлайн-заказов и возврат при отказе.'],
+  sales: {s: {can: ['Список чеков за выбранный период (день, неделя, месяц, свой интервал). Если руководитель разрешил — видны продажи всего бутика, не только ваши.', 'Нажмите на чек, чтобы увидеть состав, оплату и клиента.', '«↩ Возврат» — вернуть товар из чека: видно, сколько выдать клиенту, и выбирается, чем вернуть. «🔄 Обмен» там же: доплату или сдачу приложение посчитает само.', '«✕ Отменить» — убрать ошибочный чек, пока это разрешено.', '🧾 «Чек» — печать или отправка клиенту в WhatsApp.'],
+      faq: [['Как сделать возврат?', 'Найдите чек, откройте его, нажмите «↩ Возврат», отметьте товары и количество, проверьте сумму «Выдать клиенту» и способ, подтвердите. Возврат вычтется из выручки сегодняшнего дня.'], ['Не вижу кнопку «Отменить»', 'Отмена доступна только в течение разрешённого времени после продажи. Дальше оформляйте возврат.'], ['Где онлайн-заказы?', 'Блок «🚚 Онлайн в пути» вверху: смена статусов «Отправлен → Доставлен» и возврат.']]},
+    a: {can: ['Все чеки магазина за период. Сводка вверху считает весь период: продажи по дате чека, возвраты по дате возврата. Список грузится по 100, дальше — «Показать ещё».', '«🔀 Продавец» — поменять продавца в чеке. «👤 Клиент» — привязать клиента.', '«↩ Возврат» — видно, сколько выдать клиенту, и выбирается, чем вернуть. «🔄 Обмен» там же: доплату или сдачу приложение посчитает само. «✕ Отменить» — убрать ошибочный чек, состав и сумма останутся в журнале владельца.', '«🚚 Онлайн в пути» — этапы онлайн-заказов и возврат при отказе.'],
       faq: [['Продавец ошибся в продаже', 'Откройте чек → «Отменить» или «Возврат». Если нужна только смена продавца или клиента, воспользуйтесь соответствующими кнопками.'], ['Онлайн-заказ вернулся', 'В блоке «Онлайн в пути» выберите «Вернулся» — возврат оформится с готовой формой.']]}},
   clients: {a: {can: ['Список клиентов с бонусами, уровнем и днём рождения (год не нужен).', '«+ Новый клиент» — быстрое добавление, нужны имя и телефон.', '«± Бонусы» — ручное начисление или списание. «💬 Написать в WhatsApp» — личное сообщение.', '«📣 Рассылка WhatsApp» — приглашение группе клиентов.'],
       faq: [['Дубликат клиента', 'Откройте карточку, отредактируйте или удалите лишнюю.'], ['Как работает уровень скидки?', 'Уровень растёт от суммы покупок. Скидка уровня не применяется к товарам с акцией.']]},
     s: {can: ['Найдите клиента по имени или телефону. «+ Новый клиент» — добавить.', 'Клиента выбирают в корзине при продаже: тогда начисляются бонусы.', 'Можно написать клиенту в WhatsApp из карточки.'], faq: [['Клиент не хочет давать номер', 'Продажу можно провести без клиента, но бонусы тогда не начисляются.']]}},
   stock: {s: {can: ['Остатки по магазинам и размерам. Фото нажимается и увеличивается.', 'Поиск по названию или коду, 📷 для сканера.', 'Если нужного размера нет в вашем магазине, посмотрите другой и попросите перемещение.', '🔖 «Печать ценника» под товаром — этикетки со штрихкодом. Сразу стоит столько штук каждого размера, сколько его в вашем бутике; число можно поменять или нажать «По 1».'], faq: [['Остаток не совпадает с полкой', 'Скажите администратору: он проведёт пересчёт.'], ['Ценник отклеился или испортился', '«Остатки» → найдите товар → «🔖 Печать ценника» → «Обнулить» → поставьте 1 у нужного размера → «🖨 Печать».']]},
     a: {can: ['Остатки по магазинам и размерам, поиск и 📷 сканер.', 'Фото нажимается и увеличивается.', 'Можно собрать «Список к перемещению» и переместить товар между магазинами.', '🔖 «Печать ценника» под товаром — этикетки со штрихкодом. Сразу стоит столько штук каждого размера, сколько его в вашем бутике (у владельца — во всех); число можно поменять или нажать «По 1».'], faq: [['Ценник отклеился или испортился', '«Остатки» → найдите товар → «🔖 Печать ценника» → «Обнулить» → поставьте 1 у нужного размера → «🖨 Печать».'], ['Как переместить товар?', 'Отметьте нужные позиции, добавьте в список, нажмите «Переместить», выберите магазин.'], ['Расхождение с реальностью', 'Вкладка «Пересчёт»: пересчитайте полку, отправьте на подтверждение.']]}},
-  count: {a: {can: ['Пересчёт: выберите магазин, сканируйте или ищите товары, вводите фактическое количество.', '«Сохранить черновик» — продолжить позже, введённое не теряется. «Отправить на подтверждение» — владелец проверит.', '«Сверка» показывает расхождения, там «Подтвердить и исправить остатки» или «Отклонить».', '«Списать товар» — брак и пропажа с причиной и себестоимостью.'],
+  count: {a: {can: ['Пересчёт: выберите магазин, сканируйте или ищите товары, вводите фактическое количество.', '«Сохранить черновик» — продолжить позже, введённое не теряется. «Отправить на подтверждение» — владелец проверит.', '«Сверка» показывает расхождения с остатком на момент подсчёта: продажи после него учтены. Там «Подтвердить и исправить остатки» или «Отклонить».', '«Списать товар» — брак и пропажа с причиной и себестоимостью.'],
       faq: [['Что лучше: списание или продажа за 0?', 'Списание. Оно честно попадает в отчёт как потеря и не искажает выручку.']]}},
   move: {a: {can: ['Перемещение товара между магазинами.', 'Список позиций собирается из «Остатков».'], faq: [['Не нашёл нужный товар', 'Проверьте остаток в магазине-отправителе и поиск по коду.']]}},
   recv: {a: {can: ['🏬 Если у вас доступ к двум бутикам, сначала выберите бутик: сверху цветная плашка «ПРИХОД В: …», перед оформлением приложение спросит подтверждение. Пока бутик не выбран, оформить приход нельзя.', 'Большую поставку вносите по одной модели: взяли пакет → «➕ Новая модель» (или нашли товар, который уже есть) → количество по размерам → «🔖 Печать» у этой модели → наклеили ценники на этот пакет → следующая модель. Так ценники не нужно искать по куче.', '«➕ Новая модель» — создать товар, которого ещё нет: он сразу попадает в «Партию прихода». Цену подскажет наценка из настроек.', '«🔖 Печать» у модели — ценники только этой модели: по размерам, столько штук, сколько указано, с ценой и штрихкодом.', 'Черновик прихода хранится на устройстве: если пропал интернет или закрылось приложение, ничего не теряется. Поставку можно провести частями — несколько раз «✓ Оприходовать».', '🏭 Поставщик: выберите в форме или добавьте «➕ Новый поставщик…». Историю закупок по поставщикам смотрит владелец («🏭 Поставщики»).', '📎 Накладная поставщика — прикрепите фото или PDF. Видит только владелец, открывается в «Истории приходов».', '«📥 Загрузить приход из Excel» — колонки подбираются сами; поставщика можно указать в файле. В окне проверки видны закупка, цена и итог, цену новых товаров можно изменить (или применить наценку ко всем). Карго из формы — за 1 шт, если в файле своего нет. Новые категории создаются сами. Если у разных артикулов одинаковое название, к названию новых товаров добавляется артикул.', 'Если закупка сильно отличается от прошлой, появится подсказка ⚠ — проверьте, не опечатка ли.', 'После оформления можно напечатать ценники сразу на весь приход — «🔖 Печать ценников на пришедшее». Размер этикетки выбирает владелец: «Настройки» → «Продажи» → «Правила».', '«🕓 История приходов» — приходы сгруппированы (дата, бутик, поставщик). Если приход оформили не в тот бутик или по ошибке — «↔ Весь приход в другой бутик» или «⛔ Отменить весь приход» (можно только пока из партии ничего не продано; администратору — в течение суток).', 'Закупку и карго вносит владелец или тот, кому это разрешено. Без цены товар не продаётся.'],
-      faq: [['Карго', 'Вносится за 1 шт и действует на все модели этой поставки. Если у разных моделей карго разное — проведите их разными приходами.'], ['Пропал интернет при «Оприходовать»', 'Посмотрите «История приходов»: если приход там есть — второй раз не нажимайте, иначе товар задвоится.'], ['Не вижу поле закупки', 'У вас нет права вводить закупку: приход пометится «без закупки», цены внесёт владелец.'], ['Ошибся в количестве', 'Откройте «История приходов» и исправьте приход (владелец — кнопка ✏️).'], ['Приход попал не в тот бутик', 'В «Истории приходов» найдите группу и нажмите «↔ Весь приход в другой бутик». Если часть уже продана, переносятся только непроданные позиции.'], ['Загрузил Excel дважды', 'Отмените лишний приход кнопкой «⛔ Отменить весь приход», пока из него ничего не продано.']]}},
+      faq: [['Карго', 'Вносится за 1 шт и действует на все модели этой поставки. Если у разных моделей карго разное — проведите их разными приходами.'], ['Пропал интернет при «Оприходовать»', 'Когда связь появится, нажмите «Оприходовать» ещё раз, ничего не меняя: один и тот же приход дважды не запишется.'], ['Не вижу поле закупки', 'У вас нет права вводить закупку: приход пометится «без закупки», цены внесёт владелец.'], ['Ошибся в количестве', 'Откройте «История приходов» и исправьте приход (владелец — кнопка ✏️). Меняется только то, что вы исправили, остальное не трогается; правка видна в журнале.'], ['Приход попал не в тот бутик', 'В «Истории приходов» найдите группу и нажмите «↔ Весь приход в другой бутик». Если часть уже продана, переносятся только непроданные позиции.'], ['Загрузил Excel дважды', 'Отмените лишний приход кнопкой «⛔ Отменить весь приход», пока из него ничего не продано.']]}},
   prod: {a: {can: ['Каталог товаров: поиск, фото, цены, категории.', '«% Скидка и пометки» — сезонная скидка 10–50% на товар или целый список; скидку можно снять в любой момент. Акционный товар подсвечивается.', '«❗ Пометки» — например «Брак» или «Новинка», подсвечиваются в продаже.', '«✏️ Быстрая цена» — поменять цену прямо в списке.'],
       faq: [['Как убрать скидку?', 'Откройте товар → «✕ Снять скидку» или массово через «Скидка на список».'], ['Как удалить товар?', 'Через карточку товара. Если по нему были продажи, он уйдёт в архив.']]}},
-  rep: {s: {can: ['«Моя зарплата» — выходы, ставка, процент, премия, штрафы и авансы за месяц, сумма к выплате и сколько осталось до следующей ставки.', '«Мои продажи» — ваши продажи по дням.', '«План» — план бутика на месяц.', 'В зарплату идут только выходы, подтверждённые руководителем. Отметка выхода — во вкладке «Касса».'],
+  rep: {s: {can: ['«Моя зарплата» — выходы, ставка, процент, премия, штрафы и авансы за месяц, сумма к выплате и сколько осталось до следующей ставки.', '«Мои продажи» — ваши продажи по дням.', '«План» — план бутика на месяц.', 'Работаете в двух бутиках — выходы и процент считаются по каждому, штрафы, авансы и разовая премия — один раз, в строке основного.', 'В зарплату идут только выходы, подтверждённые руководителем. Отметка выхода — во вкладке «Касса».'],
       faq: [['Забыл отметить выход', 'Скажите администратору, он подтвердит или добавит смену.'], ['Почему выход не в зарплате?', 'Он ещё не подтверждён. Подтверждает администратор во вкладке «Выходы».']]},
     a: {can: ['Отчёты за день, неделю, месяц или любой интервал: продажи по дням, оплаты по способам (брони отдельной колонкой), брони, план, неликвид.', '«Моя зарплата» — ваши выходы, процент, премия и сумма к выплате.', 'Прибыль и маржа видны, только если владелец дал право.', '«⬇ Выгрузить в Excel» — под любой таблицей.'],
       faq: [['Не вижу зарплату продавцов', 'Зарплату всех сотрудников видит только владелец. Вам видна ваша.']]},
-    o: {can: ['Отчёты за день, неделю, месяц или любой интервал: по дням, прибыль, маржа, оплаты, брони, план, неликвид, закупка.', '«Зарплата» — все сотрудники: выходы, проценты, премии, штрафы, авансы. Карточка «Штраф / аванс / премия» — начислить.', 'После выплат — «🔒 Закрыть месяц»: суммы фиксируются; открыть заново тоже можно.', '«⬇ Выгрузить в Excel» — под любой таблицей.'],
-      faq: [['Прибыль за неполный месяц', 'Зарплата считается пропорционально дням периода — это оценка.']]}},
-  cash: {s: {can: ['Касса: сколько наличных должно быть сейчас.', '«✓ Отметить мой выход» — в начале смены.', '«➖ Расход» — покупки для магазина; «из кассы» — если взяли наличные из кассы.', '«✅ Закрыть смену» — в конце дня, сверив наличные.'], faq: [['Не сходится касса', 'Позвоните администратору, не вносите исправления сами.']]},
-    a: {can: ['«✅ Закрыть смену» — зафиксировать итог дня и сверить наличные.', '«➖ Расход» — покупки для магазина (с галочкой «из кассы», если платили наличными из кассы).', '«➖ Изъять из кассы» и «➕ Внести в кассу» — только владелец.', '«Изъятия и внесения за период» — история движений.'],
-      faq: [['Что считается наличными?', 'Только способы оплаты, помеченные как наличные. Всё остальное в кассу не идёт.']]}},
-  shifts: {a: {can: ['Выходы сотрудников: кто и когда отметился.', '«Подтвердить все» — подтверждает всех сразу. Можно подтвердить по одному, исправить дату или удалить.', 'Только подтверждённые выходы идут в зарплату.'],
+    o: {can: ['Отчёты за день, неделю, месяц или любой интервал: по дням, прибыль, маржа, оплаты, брони, план, неликвид, закупка.', '«Зарплата» — все сотрудники: выходы, проценты, премии, штрафы, авансы. Карточка «Штраф / аванс / премия» — начислить.', 'После выплат — «🔒 Закрыть месяц»: суммы фиксируются, расходы и продажи месяца больше не меняются; открыть заново тоже можно.', '«⬇ Выгрузить в Excel» — под любой таблицей.'],
+      faq: [['Что такое «Списания» в прибыли?', 'Брак, пропажи и недостачи пересчёта по закупочной цене с карго. Излишки пересчёта их уменьшают.'], ['Сотрудник работал в двух бутиках', 'В таблице у него две строки: выходы и процент по каждому бутику. Штраф, аванс и разовая премия стоят один раз, в строке основного. В «Выплатах» он один, с общей суммой.'], ['Прибыль за неполный месяц', 'Зарплата считается пропорционально дням периода — это оценка.']]}},
+  cash: {s: {can: ['Касса: сколько наличных должно быть сейчас.', '«✓ Отметить мой выход» — в начале смены.', '«➖ Расход» — покупки для магазина; «из кассы» — если взяли наличные из кассы. Свою ошибочную запись можно удалить в тот же день, позже — только владелец.', '«✅ Закрыть смену» — в конце дня, сверив наличные: завтра касса начнётся с суммы, которую вы пересчитали.'], faq: [['Не сходится касса', 'Позвоните администратору, не вносите исправления сами.']]},
+    a: {can: ['«✅ Закрыть смену» — зафиксировать итог дня и сверить наличные. Следующий день начинается с пересчитанной суммы, разница видна отдельной строкой.', '«➖ Расход» — покупки для магазина (с галочкой «из кассы», если платили наличными из кассы).', '«➖ Изъять из кассы» и «➕ Внести в кассу» — только владелец.', '«Изъятия и внесения за период» — история движений.'],
+      faq: [['Закрыли смену с недостачей', 'Она показана в этом дне и в «Закрытии смен». На следующий день не переходит: касса начинается с пересчитанной суммы.'], ['Кто может удалить расход?', 'Сотрудник — только свой и только в день внесения. Владелец — любой. Удаление видно в журнале.'], ['Что считается наличными?', 'Только способы оплаты, помеченные как наличные. Всё остальное в кассу не идёт.']]}},
+  shifts: {a: {can: ['Выходы сотрудников: кто и когда отметился.', '«Подтвердить все» — подтверждает всех сразу. Можно подтвердить по одному, исправить дату или удалить.', 'Пунктирный день — человек отметил выход в другом бутике. Нажмите на него, чтобы перенести выход сюда.', 'Только подтверждённые выходы идут в зарплату.'],
       faq: [['Подтверждать надо каждый день?', 'Удобнее раз в день или раз в неделю, но обязательно до расчёта зарплаты.']]}},
   set: {a: {can: ['Настройки сгруппированы: Старт, Команда (сотрудники, магазины), Деньги, Продажи (правила, категории, лояльность), Система (данные, журнал).', '«Старт» — чек-лист запуска. После тестов Система → «Данные» → очистка тестовых данных, затем «Мы запустились».', 'Копия базы сама уходит на Google Диск каждую ночь; вручную скачать можно в Система → «Данные».', 'Система → «Вид и меню» — тема по умолчанию для всех, режим меню на телефоне (группами или все вкладки), названия и состав групп вкладок.'],
-      faq: [['Как ограничить права сотрудника?', 'Настройки → Команда → сотрудники и права ролей. Изменения действуют сразу.']]}}
+      faq: [['Как удалить сотрудника?', 'Команда → «Сотрудники» → карточка → «❌ Удалить». Если у него есть продажи, выходы, авансы или штрафы, он только отключится: войти не сможет, а история и зарплата сохранятся.'], ['Как ограничить права сотрудника?', 'Настройки → Команда → сотрудники и права ролей. Изменения действуют сразу.']]}}
 };
 function helpTabHtml() {
   const t = S.tab, r = S.me && S.me.role, o = HT[t]; if (!o) return '';
@@ -2156,6 +2229,7 @@ function lblPrint() {
 }
 
 function prodForm(id) {
+  S.npId = null;
   const p = id ? S.pBy[id] : {name: '', color: '', retail_price: '', category_id: '', active: true}, vs = id ? S.vOf[id] || [] : [];
   const immOn = !id && can('receive'), inBatch = immOn && S.tab === 'recv';
   const prW = can('enter_cost') ? `<div id="p_pr_w"><label>Прайс, ₸ <small class="muted">(без цены не продаётся)</small></label><input id="ppr" inputmode="decimal" value="${p.retail_price}" oninput="this.dataset.touched=this.value?1:''"><div id="p_prh" class="muted" style="font-size:12px;margin-top:2px"></div></div>` : '';
@@ -2236,7 +2310,7 @@ async function saveProd(id) {
   await run(async () => {
     let pid = id;
     if (id) { f.active = $('#pact').checked; await q(sb.from('products').update(f).eq('id', id)); }
-    else { const r = await q(sb.from('products').insert(f).select().single()); pid = r.id; }
+    else { const r = await q(sb.from('products').upsert({...f, id: (S.npId ??= uuid4())}).select().single()); pid = r.id; }   // повтор после обрыва связи не создаёт второй товар
     await loadCatalog();
     const have = (S.vOf[pid] || []).map(v => v.size.toUpperCase()), add = sizes.filter(s => !have.includes(s));
     if (add.length) { await q(sb.from('variants').insert(add.map(size => ({product_id: pid, size})))); await loadCatalog(); }
@@ -2261,7 +2335,7 @@ async function saveProd(id) {
           if (ex) { ex.cost = cost; Object.assign(ex.qtys, qtys); } else S.rc.groups.push({pid, cost, qtys});
           saveDrafts();
         }
-      } else if (batchRows.length) { await q(sb.rpc('receive_stock', {p_rows: batchRows})); S.lastRecv = {shopId, models: 1, qty: batchRows.reduce((a, x) => a + x.qty, 0), list: batchRows.map(x => ({vid: x.variant_id, qty: x.qty}))}; }
+      } else if (batchRows.length) { await q(sb.rpc('receive_stock', {p_rows: batchRows, p_key: opKey('prod', batchRows, 720)})); S.lastRecv = {shopId, models: 1, qty: batchRows.reduce((a, x) => a + x.qty, 0), list: batchRows.map(x => ({vid: x.variant_id, qty: x.qty}))}; }
     }
     if (file) {
       const blob = await resizeImg(file);
@@ -2269,6 +2343,7 @@ async function saveProd(id) {
       await q(sb.from('products').update({photo_url: sb.storage.from('photos').getPublicUrl(pid + '.jpg').data.publicUrl + '?v=' + Date.now()}).eq('id', pid));
       await loadCatalog();
     }
+    opDone('prod'); S.npId = null;
     await refreshStock(); closeModal(); toast(can('enter_cost') && 'retail_price' in f && !(f.retail_price > 0) ? '⏳ Сохранено, но цена не указана: товар в «Ждут цены и закупки», пока не продаётся' : 'Сохранено ✓'); T[S.tab === 'recv' ? 'recv' : 'prod']();
   });
 }
@@ -2343,6 +2418,7 @@ function xl() { const e = S.exp; if (!e || !xlOk()) return; const wb = XLSX.util
 const sbonus = (pid, tier) => { const o = S.sbon.find(b => b.profile_id === pid && b.tier_id === tier.id); return o ? Number(o.bonus) : Number(tier.bonus); };
 
 const RB = {set innerHTML(h) { const e = $('#rbody'); if (e) e.innerHTML = h; }};
+const bkRefunds = P => q(sb.from('bookings').select('amount,fee_amount,tax_amount,method_id,shop_id').eq('status', 'refunded').gte('closed_at', P.from + 'T00:00:00+05:00').lt('closed_at', nextDay(P.to) + 'T00:00:00+05:00'));
 T.rep = async () => {
   const seq = S.repSeq = (S.repSeq || 0) + 1, rb = {set innerHTML(h) { if (seq === S.repSeq) RB.innerHTML = h; }};   // ответ от прошлого нажатия не перерисовывает новую подвкладку
   const ow = isOwner(), mg = can('reports'), r = S.rp ??= {sub: mg ? 'days' : 'pay', month: thisMonth(), shop: '', by: 'product'};
@@ -2362,13 +2438,14 @@ T.rep = async () => {
     try { d = await q(sb.from('bookings').select('*').gte('created_at', P.from + 'T00:00:00+05:00').lt('created_at', nextDay(P.to) + 'T00:00:00+05:00').order('created_at')); }
     catch (e) { rb.innerHTML = '<div class="card"><p class="muted">Платная бронь ещё не включена (нужен schema_patch21.sql).</p></div>'; return; }
     d = d.filter(b => !shop || b.shop_id === shop);
-    const inc = d.filter(b => b.status !== 'refunded'), sum = a => a.reduce((z, b) => z + +b.amount, 0), byM = {};
-    inc.forEach(b => { const k = mName(b.method_id) || '—'; byM[k] = (byM[k] || 0) + +b.amount; });
+    const back = (await bkRefunds(P)).filter(b => !shop || b.shop_id === shop);
+    const sum = a => a.reduce((z, b) => z + +b.amount, 0), byM = {};
+    [[d, 1], [back, -1]].forEach(([l, k1]) => l.forEach(b => { const k = mName(b.method_id) || '—'; byM[k] = (byM[k] || 0) + k1 * b.amount; }));
     const cnt = st => d.filter(b => b.status === st);
     rb.innerHTML = `<div class="card"><b>🎟 Услуги бронирования</b>
-      <p>Доход от броней: <b>${fmt(sum(inc))}</b> (${inc.length} шт)<br>
+      <p>Доход от броней: <b>${fmt(sum(d) - sum(back))}</b> (оформлено ${d.length} на ${fmt(sum(d))})<br>
       Выкуплено: ${cnt('redeemed').length} (скидок дано ${fmt(cnt('redeemed').reduce((z, b) => z + +b.discount, 0))}) · Не выкуплено: ${cnt('expired').length} (${fmt(sum(cnt('expired')))}) · Действуют: ${cnt('active').length}<br>
-      Возвращено по вине магазина: ${cnt('refunded').length} (${fmt(sum(cnt('refunded')))})</p>
+      Деньги возвращены за период: ${back.length} (${fmt(sum(back))})</p>
       <p class="muted">По способам оплаты: ${Object.entries(byM).map(([k, v]) => esc(k) + ' ' + fmt(v)).join(' · ') || '—'}</p>
       <p class="muted">Доход от броней входит в «Прибыль» и в выручку продавца для зарплаты. В «По дням» и «Оплаты» его нет — там только продажи.</p></div>
       <div class="card">${tbl(['№', 'Оформлена', 'Бутик', 'Продавец', 'Клиент', 'Сумма', 'Оплата', 'Статус', 'Скидка'],
@@ -2400,7 +2477,7 @@ T.rep = async () => {
         rows.map(x => [x.full_name, x.shop_name + (x.mode === 'pooled' ? ' (общая)' : ''), x.shifts, +x.shift_pay, +x.revenue, +x.pct, +x.commission, +x.bonus, +x.fines, +x.advances, +x.total]), {money: [3, 4, 6, 7, 8, 9, 10], sum: [2, 3, 4, 6, 7, 8, 9, 10], name: 'zarplata-' + r.month})}</div>
         <div class="card"><b>Штраф / аванс / премия</b><div class="two"><div><label>Сотрудник</label><select id="dp">${opts(sellers, '', x => x.full_name)}</select></div><div><label>Вид</label><select id="dk"><option value="fine">Штраф</option><option value="advance">Аванс</option><option value="bonus">Премия (разовая)</option></select></div></div>
         <div class="two"><div><label>Сумма, ₸</label><input id="da" inputmode="decimal"></div><div><label>Комментарий</label><input id="dn"></div></div><button class="btn" onclick="addDed('${m}')">Добавить</button>
-        ${ded.map(x => `<div class="item flex"><div class="grow">${esc(pName(x.profile_id))} · ${({fine: 'штраф', advance: 'аванс', bonus: 'премия'})[x.kind]} ${fmt(x.amount)}${x.note ? ' · ' + esc(x.note) : ''}</div><button class="ghost danger" onclick="delDed('${x.id}')">✕</button></div>`).join('')}</div>` + paidCardHtml(rows, paid, m);
+        ${ded.map(x => `<div class="item flex"><div class="grow">${esc(pName(x.profile_id))} · ${({fine: 'штраф', advance: 'аванс', bonus: 'премия'})[x.kind]} ${fmt(x.amount)}${x.note ? ' · ' + esc(x.note) : ''}</div><button class="ghost danger" onclick="delDed('${x.id}')">✕</button></div>`).join('')}</div>` + paidCardHtml(shop ? (clo ? clo.snapshot || [] : await q(sb.rpc('calc_payroll', {p_month: m, p_shop: null}))) : rows, paid, m, shop);
     }
     rb.innerHTML = h || '<p class="muted">Нет данных</p>';
   } else if (r.sub === 'pnl') {
@@ -2408,8 +2485,8 @@ T.rep = async () => {
     const ex = await all(() => sb.from('expenses').select('*').gte('spent_at', P.from).lte('spent_at', P.to).order('id'));
     const cat = {}; ex.forEach(e => { const k = shopName(e.shop_id) + '|' + e.category; cat[k] = (cat[k] || 0) + Number(e.amount); });
     const lm = {}; try { (await rpcP('loyalty_month', 'loyalty_range', P, {})).forEach(x => lm[x.shop_id] = +x.bonus_spent); } catch (e) {}
-    const rows = d.filter(x => !r.shop || x.shop_id === r.shop).map(x => [x.shop_name, +x.revenue, +x.cogs, +x.fees, +x.tax, +x.delivery, +x.salaries, +x.expenses, lm[x.shop_id] || 0, +x.profit - (lm[x.shop_id] || 0)]);
-    rb.innerHTML = (P.whole ? '' : '<p class="muted">Зарплата за неполный месяц — оценка: месячная зарплата × доля дней периода.</p>') + `<div class="card">${tbl(['Бутик', 'Чистая выручка', 'Себестоимость', 'Комиссии банков', 'Налог', 'Доставка', 'Зарплаты', 'Расходы', 'Бонусы клиентам', 'Прибыль'], rows, {money: [1, 2, 3, 4, 5, 6, 7, 8, 9], sum: [1, 2, 3, 4, 5, 6, 7, 8, 9], name: 'pribyl-' + P.tag}) + '<p class="muted">«Бонусы клиентам» — бонусы, которыми клиенты оплатили покупки в этом месяце (расход признаётся при списании).</p>'}</div>
+    const rows = d.filter(x => !r.shop || x.shop_id === r.shop).map(x => [x.shop_name, +x.revenue, +x.cogs, +x.fees, +x.tax, +x.delivery, +x.salaries, +x.expenses, +x.writeoffs || 0, lm[x.shop_id] || 0, +x.profit - (lm[x.shop_id] || 0)]);
+    rb.innerHTML = (P.whole ? '' : '<p class="muted">Зарплата за неполный месяц — оценка: месячная зарплата × доля дней периода.</p>') + `<div class="card">${tbl(['Бутик', 'Чистая выручка', 'Себестоимость', 'Комиссии банков', 'Налог', 'Доставка', 'Зарплаты', 'Расходы', 'Списания', 'Бонусы клиентам', 'Прибыль'], rows, {money: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], sum: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], name: 'pribyl-' + P.tag}) + '<p class="muted">«Списания» — брак, пропажи и недостачи пересчёта по себестоимости. «Бонусы клиентам» — бонусы, которыми клиенты оплатили покупки в этом месяце (расход признаётся при списании).</p>'}</div>
     <div class="card"><b>Расходы по категориям</b>${Object.keys(cat).length ? '<table>' + Object.entries(cat).filter(([k]) => !r.shop || k.startsWith(shopName(r.shop) + '|')).map(([k, v]) => `<tr><td>${esc(k.replace('|', ' — '))}</td><td>${fmt(v)}</td></tr>`).join('') + '</table>' : '<p class="muted">Нет расходов</p>'}</div>`;
   } else if (r.sub === 'margin') {
     const d = await rpcP('calc_margin', 'calc_margin_r', P, {p_shop: shop, p_by: r.by});
@@ -2418,12 +2495,16 @@ T.rep = async () => {
   } else if (r.sub === 'methods') {
     const [d, rets] = await Promise.all([
       rpcP('calc_by_method', 'calc_by_method_r', P, {p_shop: shop}),
-      q(sb.from('returns').select('amount, returned_at, sales!inner(shop_id, total, sale_payments(method_id, amount))').gte('returned_at', P.from + 'T00:00:00+05:00').lt('returned_at', nextDay(P.to) + 'T00:00:00+05:00'))
+      q(sb.from('returns').select('amount, returned_at, method_id, paid_back, sales!inner(shop_id, total, sale_payments(method_id, amount))').gte('returned_at', P.from + 'T00:00:00+05:00').lt('returned_at', nextDay(P.to) + 'T00:00:00+05:00'))
     ]);
     const retByM = {};
     (rets || []).forEach(rt => {
       const sl = rt.sales; if (!sl || (shop && sl.shop_id !== shop)) return;
       const tot = Number(sl.total) || 1;
+      if (rt.method_id) {   // возврат выбранным способом; доля бонусов вернулась бонусами
+        const pb = Number(rt.paid_back ?? rt.amount), bn = Number(rt.amount) - pb, add = (n, v) => { retByM[n] = (retByM[n] || 0) + v; };
+        add(mName(rt.method_id), pb); if (bn > 0) add((S.methods.find(m => m.is_bonus) || {}).name || 'Бонусы', bn); return;
+      }
       (sl.sale_payments || []).forEach(sp => {
         const share = (Number(sp.amount) / tot) * Number(rt.amount);
         const mNameStr = mName(sp.method_id);
@@ -2431,10 +2512,12 @@ T.rep = async () => {
       });
     });
     const bkM = {};
-    try { (await q(sb.from('bookings').select('amount,fee_amount,tax_amount,method_id,shop_id,status').neq('status', 'refunded').gte('created_at', P.from + 'T00:00:00+05:00').lt('created_at', nextDay(P.to) + 'T00:00:00+05:00')))
-      .filter(b => !shop || b.shop_id === shop).forEach(b => { const k = mName(b.method_id) || '—', z = bkM[k] ??= {a: 0, f: 0, t: 0}; z.a += +b.amount; z.f += +b.fee_amount; z.t += +b.tax_amount; }); } catch (e) {}
+    try {
+      const made = await q(sb.from('bookings').select('amount,fee_amount,tax_amount,method_id,shop_id').gte('created_at', P.from + 'T00:00:00+05:00').lt('created_at', nextDay(P.to) + 'T00:00:00+05:00')), back = await bkRefunds(P);
+      [[made, 1], [back, -1]].forEach(([l, k1]) => l.filter(b => !shop || b.shop_id === shop).forEach(b => { const k = mName(b.method_id) || '—', z = bkM[k] ??= {a: 0, f: 0, t: 0}; z.a += k1 * b.amount; z.f += k1 * b.fee_amount; z.t += k1 * b.tax_amount; }));
+    } catch (e) {}
     const base = d.map(x => ({n: x.method_name, g: +x.amount, f: +x.fee, t: +x.tax}));
-    Object.keys(bkM).forEach(k => { if (!base.find(x => x.n === k)) base.push({n: k, g: 0, f: 0, t: 0}); });
+    Object.keys({...bkM, ...retByM}).forEach(k => { if (!base.find(x => x.n === k)) base.push({n: k, g: 0, f: 0, t: 0}); });
     const rows = base.map(x => {
       const gross = x.g, ret = +(retByM[x.n] || 0), ratio = gross > 0 ? Math.max(0, (gross - ret) / gross) : 1, bz = bkM[x.n] || {a: 0, f: 0, t: 0};
       const fee = x.f * ratio + bz.f, tax = x.t * ratio + bz.t, net = (gross - ret + bz.a) - fee - tax;
@@ -2452,7 +2535,8 @@ async function checkinCard() {
   return `<div class="card" style="background:var(--ok-bg2);border:1px solid var(--ok-ln2)">
     <b>📅 Отметка выхода на смену</b>
     <p class="muted">Сегодня: <b>${todayDs.split('-').reverse().join('.')}</b>${pend ? ` · ждут подтверждения: <b>${pend}</b>` : ''}</p>
-    ${!todayRow ? `<button class="btn grn" onclick="selfCheckIn('${todayDs}')">✓ Отметить мой выход за сегодня</button>`
+    ${todayRow && multiShop() ? `<p>Бутик: <b>${esc(shopName(todayRow.shop_id))}</b></p>` : ''}
+    ${!todayRow ? chkBtns(`✓ Отметить мой выход за сегодня`)
       : todayRow.confirmed ? `<p><b>✓ Выход подтверждён руководителем</b></p>`
       : `<p><b>⏳ Отмечено, ждёт подтверждения</b></p><button class="ghost danger" onclick="selfCheckOut('${todayDs}')">Отменить отметку</button>`}
     <p class="muted">В зарплату идут только подтверждённые выходы.</p></div>`;
@@ -2461,20 +2545,25 @@ async function chkWarn() {
   const el = $('#chkw'); if (!el || isOwner() || S.me.role !== 'seller' || !ruleOn('require_checkin')) return;
   const ds = today(), r = await q(sb.from('shifts').select('id').eq('profile_id', S.me.id).eq('work_date', ds).limit(1));
   const e2 = $('#chkw'); if (!e2) return;
-  e2.innerHTML = r.length ? '' : `<div class="card" style="background:var(--err-bg2);border:1px solid var(--err-ln)"><b>❗ Вы не отметили выход на смену</b><p class="muted">Без отметки продажа не пройдёт.</p><button class="btn grn" onclick="chkIn()">✓ Отметить мой выход</button></div>`;
+  e2.innerHTML = r.length ? '' : `<div class="card" style="background:var(--err-bg2);border:1px solid var(--err-ln)"><b>❗ Вы не отметили выход на смену</b><p class="muted">Без отметки продажа не пройдёт.</p>${chkBtns('✓ Отметить мой выход')}</div>`;
 }
-async function chkIn() { await selfCheckIn(today()); }
-async function selfCheckIn(ds) {
-  if (!S.me.shop_id) return toast('Вам не назначен бутик', true);
+// работает в двух бутиках: выбирает, в каком сегодня вышел
+const chkBtns = lab => multiShop() ? '<p class="muted">В каком бутике вы сегодня работаете?</p>' + myShopList().map(x => `<button class="btn grn" onclick="chkIn('${x.id}')">✓ Выход: ${esc(x.name)}</button>`).join('') : `<button class="btn grn" onclick="chkIn()">${lab}</button>`;
+async function chkIn(shop) { await selfCheckIn(today(), shop); }
+async function selfCheckIn(ds, shop) {
+  shop = shop || S.me.shop_id;
+  if (!shop) return toast('Вам не назначен бутик', true);
   await run(async () => {
-    await q(sb.from('shifts').insert({profile_id: S.me.id, shop_id: S.me.shop_id, work_date: ds, rate: S.me.shift_rate || 0}));
+    const r = await q(sb.from('shifts').insert({profile_id: S.me.id, shop_id: shop, work_date: ds, rate: S.me.shift_rate || 0}).select().single());
+    S.shiftShop = {day: ds, shop: r.shop_id};
+    if (multiShop() && S.sale.shop !== r.shop_id) { S.sale.shop = r.shop_id; S.cart = []; S.activeHoldId = null; S.bk = null; saveDrafts(); }
     toast('Отмечено. Ждёт подтверждения руководителя ✓'); T[S.tab]();
   });
 }
 async function selfCheckOut(ds) {
   await run(async () => {
     await q(sb.from('shifts').delete().eq('profile_id', S.me.id).eq('work_date', ds).eq('confirmed', false));
-    toast('Отметка снята'); T[S.tab]();
+    S.shiftShop = null; toast('Отметка снята'); T[S.tab]();
   });
 }
 
@@ -2494,7 +2583,7 @@ T.exp = async () => {
   <div class="two"><div><label>Сумма, ₸</label><input id="xa" inputmode="decimal"></div><div><label>Дата</label><input id="xd" type="date" value="${today()}"></div></div>
   <label>Комментарий</label><input id="xn"><label class="chk"><input id="xcash" type="checkbox"> Оплачено наличными из кассы</label><button class="btn" onclick="addExp()">Добавить</button></div>
   <div class="card">${perHtml('ex', 'exp')}<div class="two"><div><label>Бутик</label><select onchange="S.ex.shop=this.value;T.exp()"><option value="">Все</option>${opts(myShopList(), e.shop)}</select></div></div>
-  <p><b>Всего: ${fmt(sum)}</b></p>${list.map(x => `<div class="item flex"><div class="grow">${x.spent_at.split('-').reverse().join('.')} · ${esc(shopName(x.shop_id))} · <b>${esc(x.category)}</b> ${fmt(x.amount)}${x.from_cash ? ' 💵' : ''}<br><small class="muted">${esc(x.note || '')}</small></div><button class="ghost danger" onclick="delExp('${x.id}')">✕</button></div>`).join('') || '<p class="muted">Нет расходов</p>'}</div>`;
+  <p><b>Всего: ${fmt(sum)}</b></p>${list.map(x => `<div class="item flex"><div class="grow">${x.spent_at.split('-').reverse().join('.')} · ${esc(shopName(x.shop_id))} · <b>${esc(x.category)}</b> ${fmt(x.amount)}${x.from_cash ? ' 💵' : ''}<br><small class="muted">${expWho(x)}</small></div>${expDel(x)}</div>`).join('') || '<p class="muted">Нет расходов</p>'}</div>`;
 };
 function expModal(shopId) {
   modal(`<h3>➖ Расход · ${esc(shopName(shopId))}</h3><input type="hidden" id="xs" value="${esc(shopId)}">
@@ -2506,14 +2595,17 @@ function expModal(shopId) {
 }
 async function addExp() { const a = num($('#xa').value); if (a <= 0) return toast('Введите сумму', true);
   await run(async () => { await q(sb.from('expenses').insert({shop_id: $('#xs').value, category: $('#xc').value, amount: a, spent_at: $('#xd').value, note: $('#xn').value || null, from_cash: $('#xcash').checked})); toast('Добавлено ✓'); closeModal(); T[S.tab === 'exp' ? 'exp' : 'cash'](); }); }
-async function delExp(id) { if (!confirm('Удалить?')) return; await run(async () => { await q(sb.from('expenses').delete().eq('id', id)); T[S.tab === 'exp' ? 'exp' : 'cash'](); }); }
+// сотрудник удаляет только свой расход и только в день внесения, владелец — любой
+const expDel = x => isOwner() || (x.created_by === S.me.id && almDay(x.created_at) === today()) ? `<button class="ghost danger" onclick="delExp('${x.id}')">✕</button>` : '';
+const expWho = x => [x.created_by ? pName(x.created_by) : '', x.note || ''].filter(Boolean).map(esc).join(' · ');
+async function delExp(id) { if (!confirm('Удалить?')) return; await run(async () => { const r = await q(sb.from('expenses').delete().eq('id', id).select('id')); if (!r.length) toast('Удалить может только владелец', true); T[S.tab === 'exp' ? 'exp' : 'cash'](); }); }
 
 T.shifts = async () => {
   const s = S.sh ??= {month: thisMonth(), shop: myShopIds()[0] || S.shops[0].id}, m = s.month + '-01';
-  const rows = await q(sb.from('shifts').select('*').gte('work_date', m).lt('work_date', nextMonth(s.month)).eq('shop_id', s.shop));
-  S.shm = {}; rows.forEach(r => S.shm[r.profile_id + '|' + r.work_date] = r.confirmed ? 'ok' : 'pend');
+  const rows = await q(sb.from('shifts').select('*').gte('work_date', m).lt('work_date', nextMonth(s.month)));
+  S.shm = {}; S.shOth = {}; rows.forEach(r => { const k = r.profile_id + '|' + r.work_date; if (r.shop_id === s.shop) S.shm[k] = r.confirmed ? 'ok' : 'pend'; else S.shOth[k] = r.shop_id; });
   $('#view').innerHTML = `<div class="card"><div class="two"><div><label>Месяц</label><input type="month" value="${s.month}" onchange="S.sh.month=this.value;T.shifts()"></div><div><label>Бутик</label><select onchange="S.sh.shop=this.value;T.shifts()">${opts(myShopList(), s.shop)}</select></div></div>
-  <p class="muted">🟩 подтверждён · 🟧 отметил продавец, ждёт вашего подтверждения (нажмите на день, чтобы подтвердить). Нажатие на зелёный день снимает выход.</p></div><div id="shl"></div>`;
+  <p class="muted">🟩 подтверждён · 🟧 отметил продавец, ждёт вашего подтверждения (нажмите на день, чтобы подтвердить). Нажатие на зелёный день снимает выход.${S.shops.length > 1 ? ' Пунктир — в этот день выход отмечен в другом бутике.' : ''}</p></div><div id="shl"></div>`;
   drawShifts();
 };
 function drawShifts() {
@@ -2522,24 +2614,25 @@ function drawShifts() {
     for (let d = 1; d <= n; d++) {
       const ds = s.month + '-' + pad(d), st = S.shm[p.id + '|' + ds];
       if (st === 'ok') cnt++; if (st === 'pend') pend++;
-      btns += `<button class="${st === 'ok' ? 'on' : st === 'pend' ? 'pend' : ''}" onclick="togShift('${p.id}','${ds}')">${d}</button>`;
+      const oth = S.shOth[p.id + '|' + ds];
+      btns += `<button class="${st === 'ok' ? 'on' : st === 'pend' ? 'pend' : ''}" ${oth && !st ? `style="border-style:dashed;opacity:.55" title="Выход в «${esc(shopName(oth))}»"` : ''} onclick="togShift('${p.id}','${ds}')">${d}</button>`;
     }
     return `<div class="card"><b>${esc(p.full_name)}</b> ${isOwner() ? `<small class="muted">выход ${fmt(p.shift_rate)}</small>` : ''}<div class="muted">Выходов: <b>${cnt}</b>${isOwner() ? ` → ${fmt(cnt * p.shift_rate)}` : ''}</div>
     ${pend ? `<div class="warn">⏳ Ждут подтверждения: ${pend} <button class="ghost" style="margin:0 0 0 8px" onclick="confirmAllShifts('${p.id}')">Подтвердить все</button></div>` : ''}<div class="days">${btns}</div></div>`; }).join('') || '<p class="muted">Нет продавцов</p>';
 }
 async function togShift(pid, ds) {
-  const k = pid + '|' + ds, st = S.shm[k];
+  const k = pid + '|' + ds, st = S.shm[k], sh = S.sh.shop, oth = S.shOth[k];
+  if (!st && oth && !confirm('В этот день выход отмечен в «' + shopName(oth) + '». Перенести его в «' + shopName(sh) + '»?')) return;
   await run(async () => {
-    if (st === 'pend') { await q(sb.rpc('admin_shift', {p_profile: pid, p_date: ds, p_action: 'confirm'})); S.shm[k] = 'ok'; }
-    else if (st === 'ok') { await q(sb.rpc('admin_shift', {p_profile: pid, p_date: ds, p_action: 'remove'})); delete S.shm[k]; }
-    else { await q(sb.rpc('admin_shift', {p_profile: pid, p_date: ds, p_action: 'confirm'})); S.shm[k] = 'ok'; }
+    if (st === 'ok') { await q(sb.rpc('admin_shift', {p_profile: pid, p_date: ds, p_action: 'remove', p_shop: sh})); delete S.shm[k]; }
+    else { await q(sb.rpc('admin_shift', {p_profile: pid, p_date: ds, p_action: 'confirm', p_shop: sh})); S.shm[k] = 'ok'; delete S.shOth[k]; }
     drawShifts();
   });
 }
 async function confirmAllShifts(pid) {
   const s = S.sh;
   await run(async () => {
-    await q(sb.rpc('admin_confirm_all', {p_profile: pid, p_month: s.month + '-01'}));
+    await q(sb.rpc('admin_confirm_all', {p_profile: pid, p_month: s.month + '-01', p_shop: s.shop}));
     Object.keys(S.shm).forEach(k => { if (k.startsWith(pid + '|') && S.shm[k] === 'pend') S.shm[k] = 'ok'; });
     toast('Выходы подтверждены ✓'); drawShifts();
   });
@@ -2552,7 +2645,7 @@ T.cash = async () => {
   if (m > to) { $('#view').innerHTML = `<div class="card">${perHtml('cs', 'cash')}<p class="muted">Этот период ещё не наступил.</p></div>`; return; }
   const canCash = can('cash'), canExp = can('expenses');
   let exList = []; if (canExp) { exList = await q(sb.from('expenses').select('*').gte('spent_at', m).lte('spent_at', to).order('spent_at', {ascending: false})); if (!isOwner()) exList = exList.filter(x => myShopIds().includes(x.shop_id)); }
-  const exCard = canExp ? `<div class="card"><b>💸 Расходы за период</b>${!canCash ? myShopList().map(sh => `<button class="ghost" onclick="expModal('${sh.id}')">➖ Расход · ${esc(sh.name)}</button>`).join('') : ''}<p><b>Всего: ${fmt(exList.reduce((a, x) => a + Number(x.amount), 0))}</b></p>${exList.map(x => `<div class="item flex"><div class="grow">${x.spent_at.split('-').reverse().join('.')} · ${esc(shopName(x.shop_id))} · <b>${esc(x.category)}</b> ${fmt(x.amount)}${x.from_cash ? ' 💵' : ''}<br><small class="muted">${esc(x.note || '')}</small></div><button class="ghost danger" onclick="delExp('${x.id}')">✕</button></div>`).join('') || '<p class="muted">Нет расходов</p>'}</div>` : '';
+  const exCard = canExp ? `<div class="card"><b>💸 Расходы за период</b>${!canCash ? myShopList().map(sh => `<button class="ghost" onclick="expModal('${sh.id}')">➖ Расход · ${esc(sh.name)}</button>`).join('') : ''}<p><b>Всего: ${fmt(exList.reduce((a, x) => a + Number(x.amount), 0))}</b></p>${exList.map(x => `<div class="item flex"><div class="grow">${x.spent_at.split('-').reverse().join('.')} · ${esc(shopName(x.shop_id))} · <b>${esc(x.category)}</b> ${fmt(x.amount)}${x.from_cash ? ' 💵' : ''}<br><small class="muted">${expWho(x)}</small></div>${expDel(x)}</div>`).join('') || '<p class="muted">Нет расходов</p>'}</div>` : '';
   if (!canCash) { $('#view').innerHTML = `<div class="card">${perHtml('cs', 'cash')}</div>` + exCard; return; }
   const [rep, moves, ccl] = await Promise.all([
     q(sb.rpc('cash_report', {p_from: m, p_to: to})),
@@ -2564,10 +2657,10 @@ T.cash = async () => {
   rep.filter(x => isOwner() || myShopIds().includes(x.shop_id)).map(x => `<div class="card"><div class="flex"><b class="grow">${esc(x.shop_name)}</b><span class="badge">на ${to.split('-').reverse().join('.')}</span></div>
     <div class="total ${+x.closing < 0 ? 'err' : ''}" style="text-align:left;margin:6px 0">В кассе: ${fmt(x.closing)}</div>
     ${+x.closing < 0 ? `<p class="warn">Отрицательный остаток: ${isOwner() ? 'внесите начальный остаток кнопкой «Внести в кассу».' : 'сообщите владельцу.'}</p>` : ''}
-    <div class="kvs">${row('Остаток на начало', x.opening, '')}${row('Наличные продажи', x.sales_cash, '+')}${row('Внесено в кассу', x.deposits, '+')}${row('Возвраты наличными', x.returns_cash, '−')}${row('Расходы из кассы', x.expenses_cash, '−')}${row('Изъято владельцем', x.withdrawals, '−')}</div>
-    <button class="ghost" onclick="cashClose('${x.shop_id}',${+x.closing},'${to}')">✅ Закрыть смену</button>${canExp ? `<button class="ghost" onclick="expModal('${x.shop_id}')">➖ Расход</button>` : ''}${isOwner() ? `<button class="ghost" onclick="cashMove('${x.shop_id}','withdrawal')">➖ Изъять из кассы</button><button class="ghost" onclick="cashMove('${x.shop_id}','deposit')">➕ Внести в кассу</button>` : ''}</div>`).join('') +
+    <div class="kvs">${row('Остаток на начало', x.opening, '')}${row('Наличные продажи', x.sales_cash, '+')}${row('Внесено в кассу', x.deposits, '+')}${row('Возвраты наличными', x.returns_cash, '−')}${row('Расходы из кассы', x.expenses_cash, '−')}${row('Изъято владельцем', x.withdrawals, '−')}${Math.abs(+x.adj) > 0.5 ? row(+x.adj < 0 ? 'Недостача при закрытии смен' : 'Излишек при закрытии смен', Math.abs(+x.adj), +x.adj < 0 ? '−' : '+') : ''}</div>
+    <button class="ghost" onclick="cashClose('${x.shop_id}','${to}')">✅ Закрыть смену</button>${canExp ? `<button class="ghost" onclick="expModal('${x.shop_id}')">➖ Расход</button>` : ''}${isOwner() ? `<button class="ghost" onclick="cashMove('${x.shop_id}','withdrawal')">➖ Изъять из кассы</button><button class="ghost" onclick="cashMove('${x.shop_id}','deposit')">➕ Внести в кассу</button>` : ''}</div>`).join('') +
   closingsHtml(ccl) + `<div class="card"><b>Изъятия и внесения за период</b>${moves.map(x => `<div class="item flex"><div class="grow">${fmtT(x.moved_at)} · ${esc(shopName(x.shop_id))} · <b>${x.kind === 'withdrawal' ? '➖ изъято' : '➕ внесено'} ${fmt(x.amount)}</b><br><small class="muted">${esc(x.note || '')}</small></div>${isOwner() ? `<button class="ghost danger" onclick="delCashMove('${x.id}')">✕</button>` : ''}</div>`).join('') || '<p class="muted">Нет записей</p>'}</div>
-  ${exCard}<p class="muted">Остаток = внесённый начальный остаток + наличные продажи − возвраты наличными (пропорционально доле наличных в чеке) − расходы, отмеченные «из кассы» − изъятия.</p>`;
+  ${exCard}<p class="muted">Остаток = сумма, пересчитанная при последнем закрытии смены, + наличные продажи и внесения после него − возвраты наличными − расходы «из кассы» − изъятия.</p>`;
 };
 function cashMove(shopId, kind) {
   S.cmv = {shopId, kind};
@@ -2674,7 +2767,7 @@ async function saveStaff(id) {
   });
 }
 async function delStaff(id) {
-  if (!confirm('Удалить сотрудника? Если у него есть история продаж или выходов, он будет только отключён.')) return;
+  if (!confirm('Удалить сотрудника? Если у него есть продажи, выходы, авансы или штрафы, он будет только отключён, история сохранится.')) return;
   await run(async () => {
     let res;
     try { res = await q(sb.rpc('admin_remove_staff', {p_user: id})); }
@@ -2687,7 +2780,7 @@ async function delStaff(id) {
         await q(sb.from('profiles').update({active: false}).eq('id', id)); res = 'disabled';
       }
     }
-    toast(res === 'disabled' ? 'Есть история продаж: сотрудник отключён, а не удалён' : 'Сотрудник удалён');
+    toast(res === 'disabled' ? 'Есть история (продажи, выходы, авансы или штрафы): сотрудник отключён, а не удалён' : 'Сотрудник удалён');
     closeModal(); await reloadSettings();
   });
 }
@@ -2849,10 +2942,14 @@ function setData() {
   <p class="warn">В файле есть закупочные цены и телефоны клиентов. Храните его только у себя. PIN-коды в файл не попадают.</p>
   <button id="xall" class="btn" onclick="exportAll()">⬇ Скачать полную копию (Excel)</button>
   <p class="muted" style="margin-top:8px">${last ? 'Последняя копия на этом устройстве: ' + esc(last) : 'На этом устройстве копия ещё не скачивалась.'}</p>
-  <p class="muted">Каждую ночь в 03:00 копия базы сама сохраняется на Google Диск (папка «Бутики: резервные копии», последние 30). Эта кнопка — копия в Excel на это устройство, когда нужно.</p></div>
+  <p class="muted">Каждую ночь в 03:00 копия базы сама сохраняется на Google Диск (папка «Бутики: резервные копии», последние 30). Эта кнопка — копия в Excel на это устройство, когда нужно.</p>
+  ${isOwner() ? '<p id="bkpst" class="muted"></p>' : ''}</div>
   ${isOwner() ? `<div class="card"><b>📊 Заполнение базы</b><div id="dbu"><p class="muted">Считаю…</p></div></div>
   <div class="card"><b>🧹 Очистка тестовых данных</b>${launchHtml()}</div>` : ''}`;
-  if (isOwner()) dbUsage();
+  if (isOwner()) { dbUsage(); bkpShow(); }
+}
+async function bkpShow() {
+  try { const b = await q(sb.rpc('backup_status')), el = $('#bkpst'); if (!el) return; const w = bkpWarn(b); el.innerHTML = w ? `<span class="err">❗ ${esc(w)}</span>` : bkpLine(b); } catch (e) {}
 }
 const FREE_DB = 500 * 1048576, FREE_PH = 1024 * 1048576;
 const mb = b => (b / 1048576).toFixed(b < 10485760 ? 1 : 0) + ' МБ';
@@ -3271,12 +3368,21 @@ async function setFieldVis(k, on) {
 }
 
 const LOG_ENT = {profiles: 'Сотрудник', products: 'Товар', categories: 'Категория', payment_methods: 'Способ оплаты', tiers: 'Мотивация', settings: 'Настройка', app_config: 'Глубокая настройка',
-  loyalty_levels: 'Уровень лояльности', deductions: 'Штраф / аванс', shifts: 'Выход', seller_bonuses: 'Премия продавца', recurring_expenses: 'Регулярный расход', shops: 'Бутик', clients: 'Клиент', batches: 'Приход'};
-const LOG_ACT = {insert: 'добавлено', update: 'изменено', delete: 'удалено', receive: 'оформлен'};
+  loyalty_levels: 'Уровень лояльности', deductions: 'Штраф / аванс', shifts: 'Выход', seller_bonuses: 'Премия продавца', recurring_expenses: 'Регулярный расход', shops: 'Бутик', clients: 'Клиент', batches: 'Приход', sales: 'Чек', expenses: 'Расход', bookings: 'Платная бронь', stock_adjustments: 'Списание',
+  stock_counts: 'Пересчёт', cash_closings: 'Закрытие смены', month_closings: 'Месяц', payroll_paid: 'Выплата зарплаты', sales_plans: 'План', variants: 'Размер'};
+const LOG_ACT = {insert: 'добавлено', update: 'изменено', delete: 'удалено', receive: 'оформлен', cancel_sale: 'отменён', reassign: 'сменили продавца или дату', batch_edit: 'исправлен', batch_cancel: 'отменён', batch_cancel_many: 'отменён целиком',
+  batch_move: 'перенесён в другой бутик', batch_move_many: 'перенесён целиком', write_off: 'списано', disable: 'отключён', booking_create: 'оформлена', booking_extend: 'продлена', booking_release: 'снята', booking_refund: 'деньги возвращены', booking_redeem: 'выкуплена',
+  stock_count_confirm: 'подтверждён', stock_count_reject: 'отклонён', close_month: 'закрыт', reopen_month: 'открыт заново', delete_product: 'удалён', archive_product: 'в архив', delete_variant: 'удалён', pricing: 'цена и закупка', promo: 'скидка', online_status: 'статус доставки', online_undo: 'шаг доставки отменён', temp_access: 'временный доступ'};
+const LOG_FLD = {qty_in: 'пришло', qty_left: 'остаток', unit_cost: 'закупка', unit_cargo: 'карго', note: 'комментарий'};
 const logShort = v => { const s = typeof v === 'string' ? v : JSON.stringify(v); if (s == null) return '—'; return s.length > 60 ? s.slice(0, 60) + '…' : s; };
 function logDetail(r) {
   const d = r.details; if (!d) return '';
   if (r.action === 'update') return Object.entries(d).slice(0, 5).map(([k, v]) => `${k}: ${logShort(v.old)} → ${logShort(v.new)}`).join('; ');
+  if (r.action === 'cancel_sale' && d.items) return [fmt(d.total), d.shop, d.sold_at ? 'продажа ' + fmtT(d.sold_at) : '', d.seller_name ? 'продавец ' + d.seller_name : '', d.client ? 'клиент ' + d.client : ''].filter(Boolean).join(' · ')
+    + '. ' + d.items.map(i => `${i.name} × ${i.qty} по ${fmt(i.price)}`).join(', ') + '. Оплата: ' + (d.payments || []).map(p => p.method + ' ' + fmt(p.amount)).join(' + ') + (d.booking ? '. Бронь ' + d.booking : '');
+  if (r.entity === 'expenses' && d.amount !== undefined) return [fmt(d.amount), d.category, shopName(d.shop_id), d.spent_at ? 'за ' + dmy(d.spent_at) : '', d.from_cash ? 'из кассы' : '', d.note, r.action === 'delete' && d.created_by ? 'вносил ' + pName(d.created_by) : ''].filter(Boolean).join(' · ');
+  if (r.action === 'batch_edit') return d.name + ': ' + Object.keys(LOG_FLD).filter(k => d[k]).map(k => `${LOG_FLD[k]} ${logShort(d[k].old)} → ${logShort(d[k].new)}`).join('; ');
+  if (r.action === 'write_off') return [vname(S.vBy[r.entity_id] || {}), '× ' + d.qty, shopName(d.shop), d.reason].filter(Boolean).join(' · ');
   if (r.action === 'receive') return `Строк: ${d.rows}${d.needs_cost ? ', без закупки' : ''}`;
   return logShort(d.full_name || d.name || d.title || d.key || d.client || d.category || '') || '';
 }
@@ -3576,7 +3682,7 @@ async function impApply() {
     good.filter(x => !x.pid).forEach(x => { (groups[x.name.toLowerCase() + '|' + x.color.toLowerCase()] ??= []).push(x); });
     for (const g of Object.values(groups)) {
       const x = g.find(y => y.price > 0) || g[0], cat = S.cats.find(c => c.name.toLowerCase() === x.cat.toLowerCase());
-      const r = await q(sb.from('products').insert({name: x.name, color: x.color || null, category_id: cat ? cat.id : null, retail_price: can('enter_cost') ? x.price : 0}).select().single());
+      const r = await q(sb.from('products').upsert({id: (g[0].nid ??= uuid4()), name: x.name, color: x.color || null, category_id: cat ? cat.id : null, retail_price: can('enter_cost') ? x.price : 0}).select().single());
       g.forEach(y => y.pid = r.id);
     }
     await loadCatalog();
@@ -3593,7 +3699,11 @@ async function impApply() {
     const docId = await docUpload(S.rc.shop, S.rc.sup, S.rc.date);
     const rows = good.map(x => ({shop_id: S.rc.shop, variant_id: S.vOf[x.pid].find(v => v.size.toUpperCase() === x.size).id, qty: x.qty,
       unit_cost: ec ? x.cost : 0, unit_cargo: ec ? x.cargo : 0, received_at: S.rc.date, note: 'Импорт из Excel', supplier_id: (x.sup && supBy[x.sup]) || S.rc.sup || null, doc_id: docId}));
-    for (let i = 0; i < rows.length; i += 200) await q(sb.rpc('receive_stock', {p_rows: rows.slice(i, i + 200)}));
+    for (let i = 0; i < rows.length; i += 200) {
+      const part = rows.slice(i, i + 200);
+      await q(sb.rpc('receive_stock', {p_rows: part, p_key: opKey('imp#' + i, part.map(x => ({...x, doc_id: 0})), 720)}));
+    }
+    opDone('imp');
     S.rcDocs = []; S.rcDocId = null; await impSaveMap(supCur() || (S.sup || []).find(z => z.id === Object.values(supBy)[0]));
     S.rc.cargo = ''; saveDrafts();
     S.lastRecv = {shopId: S.rc.shop, models: new Set(good.map(x => x.pid)).size, qty: rows.reduce((a, x) => a + x.qty, 0), list: rows.map(x => ({vid: x.variant_id, qty: x.qty}))};
@@ -3690,7 +3800,7 @@ async function supOpen() {
   await run(async () => {
     await loadSuppliers(true);
     let rows = [];
-    try { rows = await all(() => sb.from('batches').select('supplier_id,variant_id,qty_in,unit_cost,unit_cargo,received_at,doc_id').not('supplier_id', 'is', null).order('received_at', {ascending: false})); } catch (e) { rows = null; }
+    try { rows = (await all(() => sb.from('batches').select('supplier_id,variant_id,qty_in,unit_cost,unit_cargo,received_at,doc_id,note').not('supplier_id', 'is', null).order('received_at', {ascending: false}))).filter(b => b.note !== 'Перемещение'); } catch (e) { rows = null; }
     S.supB = rows;
     const agg = {}; (rows || []).forEach(b => { const a = agg[b.supplier_id] ??= {n: 0, q: 0, sum: 0, last: '', days: new Set()}; a.q += b.qty_in; a.sum += b.qty_in * (+b.unit_cost + +b.unit_cargo); a.days.add(b.received_at); if (b.received_at > a.last) a.last = b.received_at; });
     modal(`<h3>🏭 Поставщики</h3>${rows === null ? '<p class="muted">История закупок доступна владельцу или тем, кому разрешено видеть закупку.</p>' : ''}
@@ -3721,9 +3831,12 @@ async function supDelete(id) {
 
 // ----- пересчёт остатков и списание -----
 function cntShop(sh) { S.cnt = {id: null, shop: sh, items: {}}; saveCnt(); T.count(); }
-function cntAdd(pid) {
-  const c = S.cnt;
-  (S.vOf[pid] || []).forEach(v => { const el = $('#cq' + v.id); if (el && String(el.value).trim() !== '') c.items[v.id] = Math.max(0, parseInt(el.value) || 0); });
+async function cntAdd(pid) {
+  const c = S.cnt, val = {};
+  (S.vOf[pid] || []).forEach(v => { const el = $('#cq' + v.id); if (el && String(el.value).trim() !== '') val[v.id] = Math.max(0, parseInt(el.value) || 0); });
+  try { await refreshStock(); } catch (e) {}
+  c.exp ??= {};   // остаток по базе в момент подсчёта: продажи после него на сверку не влияют
+  Object.entries(val).forEach(([v, n]) => { if (c.items[v] !== n || c.exp[v] === undefined) c.exp[v] = rawStockOf(c.shop, v); c.items[v] = n; });
   saveCnt(); closeModal(); T.count();
 }
 const STATUS_RU = {draft: '📝 черновик', submitted: '⏳ ждёт подтверждения', confirmed: '✅ подтверждён', rejected: '🚫 отклонён'};
@@ -3746,7 +3859,7 @@ T.count = async () => {
 async function cntSave(submit) {
   const c = S.cnt; if (!Object.keys(c.items).length) return toast('Добавьте позиции', true);
   await run(async () => {
-    const id = await q(sb.rpc('stock_count_save', {p_count: c.id, p_shop: c.shop, p_items: Object.entries(c.items).map(([variant_id, counted]) => ({variant_id, counted})), p_submit: submit}));
+    const id = await q(sb.rpc('stock_count_save', {p_count: c.id, p_shop: c.shop, p_items: Object.entries(c.items).map(([variant_id, counted]) => ({variant_id, counted, expected: (c.exp || {})[variant_id] ?? null})), p_submit: submit}));
     if (submit) { S.cnt = null; toast('Отправлено на подтверждение ✓'); } else { c.id = id; toast('Черновик сохранён ✓'); }
     saveCnt();
     T.count();
@@ -3754,12 +3867,13 @@ async function cntSave(submit) {
 }
 async function cntReview(id) {
   await run(async () => {
+    await refreshStock();
     const it = await q(sb.from('stock_count_items').select('*').eq('count_id', id));
     const c = (await q(sb.from('stock_counts').select('*').eq('id', id)))[0];
-    const tot = it.map(x => ({v: x.variant_id, cur: rawStockOf(c.shop_id, x.variant_id), cnt: x.counted}));
+    const tot = it.map(x => ({v: x.variant_id, now: rawStockOf(c.shop_id, x.variant_id), cur: x.expected ?? rawStockOf(c.shop_id, x.variant_id), cnt: x.counted}));
     modal(`<h3>Сверка пересчёта</h3><p class="muted">${esc(shopName(c.shop_id))} · ${fmtT(c.created_at)} · ${esc(pName(c.created_by) || '')}</p>
-    ${tot.map(x => { const d = x.cnt - x.cur; return `<div class="item flex"><div class="grow">${esc(vname(S.vBy[x.v]))}<br><small class="muted">по базе ${x.cur} · по факту ${x.cnt}</small></div><b class="${d ? (d < 0 ? 'err' : 'ok') : ''}">${d > 0 ? '+' : ''}${d}</b></div>`; }).join('')}
-    <p class="muted">При подтверждении недостача списывается (старые партии первыми), излишек приходуется.</p>
+    ${tot.map(x => { const d = x.cnt - x.cur; return `<div class="item flex"><div class="grow">${esc(vname(S.vBy[x.v]))}<br><small class="muted">по базе при подсчёте ${x.cur} · по факту ${x.cnt}${x.now !== x.cur ? ' · сейчас в базе ' + x.now : ''}</small></div><b class="${d ? (d < 0 ? 'err' : 'ok') : ''}">${d > 0 ? '+' : ''}${d}</b></div>`; }).join('')}
+    <p class="muted">При подтверждении недостача списывается (старые партии первыми), излишек приходуется. Продажи после подсчёта учтены.</p>
     <button class="btn grn" onclick="cntConfirm('${id}',true)">✓ Подтвердить и исправить остатки</button>
     <button class="btn danger" style="background:var(--err-bg2);color:var(--err-tx);border:1px solid var(--err-ln);margin-top:10px" onclick="cntConfirm('${id}',false)">Отклонить</button>`);
   });
@@ -3788,27 +3902,30 @@ function woPick(pid) {
 async function woSave(sh) {
   const reason = $('#wor').value.trim(), qn = parseInt($('#woq2').value) || 0;
   if (qn <= 0) return toast('Укажите количество', true); if (reason.length < 3) return toast('Укажите причину', true);
-  await run(async () => { await q(sb.rpc('write_off', {p_shop: sh, p_variant: $('#wov').value, p_qty: qn, p_reason: reason})); closeModal(); toast('Списано ✓'); await refreshStock(); if (S.tab === 'count') T.count(); else if (S.tab === 'today') T.today(); else if (S.tab === 'prod') prodList($('#pq') ? $('#pq').value : ''); });
+  await run(async () => { await q(sb.rpc('write_off', {p_shop: sh, p_variant: $('#wov').value, p_qty: qn, p_reason: reason, p_key: opKey('wo', [sh, $('#wov').value, qn, reason], 30)})); opDone('wo'); closeModal(); toast('Списано ✓'); await refreshStock(); if (S.tab === 'count') T.count(); else if (S.tab === 'today') T.today(); else if (S.tab === 'prod') prodList($('#pq') ? $('#pq').value : ''); });
 }
 
 // ----- закрытие месяца и выплаты -----
 function closeCardHtml(clo, m) {
   if (clo) return `<div class="card" style="background:var(--info-bg);border:1px solid var(--info-ln)"><b>🔒 Месяц закрыт</b> <small class="muted">${fmtT(clo.closed_at)}</small>
-    <p class="muted">Цифры ниже зафиксированы. Продажи, выходы, штрафы и премии за этот месяц изменить нельзя.</p><button class="ghost" onclick="reopenMonth('${m}')">Открыть месяц заново</button></div>`;
+    <p class="muted">Цифры ниже зафиксированы. Продажи, выходы, штрафы, премии и расходы за этот месяц изменить нельзя.</p><button class="ghost" onclick="reopenMonth('${m}')">Открыть месяц заново</button></div>`;
   if (m < thisMonth() + '-01') return `<div class="card"><button class="btn" style="margin:0" onclick="closeMonth('${m}')">🔒 Закрыть месяц</button>
     <p class="muted">Зафиксирует зарплату и запретит правки задним числом. Закрыть можно только прошедший месяц.</p></div>`;
   return '';
 }
-function paidCardHtml(rows, paid, m) {
+// выплата — человеку целиком: если он работал в двух бутиках, суммы складываются
+function paidCardHtml(rows, paid, m, shop) {
   const sum = {}; paid.forEach(p => sum[p.profile_id] = (sum[p.profile_id] || 0) + Number(p.amount));
+  const by = {}; rows.forEach(x => { const o = by[x.profile_id] ??= {profile_id: x.profile_id, full_name: x.full_name, total: 0, shops: []}; o.total += +x.total; o.shops.push(x.shop_id); });
+  rows = Object.values(by).filter(o => !shop || o.shops.includes(shop));
   return `<div class="card"><b>💸 Выплаты</b>` + rows.filter(x => +x.total > 0 || sum[x.profile_id]).map(x => {
     const pd = sum[x.profile_id] || 0, rest = +x.total - pd;
-    return `<div class="item flex"><div class="grow">${esc(x.full_name)} · к выплате ${fmt(x.total)}<br><small class="muted">выплачено ${fmt(pd)}${rest > 0 ? ' · остаток ' + fmt(rest) : pd ? ' ✓' : ''}</small></div>
+    return `<div class="item flex"><div class="grow">${esc(x.full_name)} · к выплате ${fmt(x.total)}${x.shops.length > 1 ? ' <span class="muted">(' + x.shops.map(i => esc(shopName(i))).join(' + ') + ')</span>' : ''}<br><small class="muted">выплачено ${fmt(pd)}${rest > 0 ? ' · остаток ' + fmt(rest) : pd ? ' ✓' : ''}</small></div>
     ${rest > 0 ? `<button class="ghost" style="margin:0" onclick="payOut('${x.profile_id}','${m}',${Math.round(rest)})">Выплатить</button>` : ''}</div>`;
   }).join('') + `</div>`;
 }
 async function closeMonth(m) {
-  if (!confirm('Закрыть месяц? Зарплата зафиксируется, а продажи, выходы, штрафы и премии за этот месяц изменить будет нельзя (месяц можно открыть заново).')) return;
+  if (!confirm('Закрыть месяц? Зарплата зафиксируется, а продажи, выходы, штрафы, премии и расходы за этот месяц изменить будет нельзя (месяц можно открыть заново).')) return;
   await run(async () => { await q(sb.rpc('close_month', {p_month: m})); toast('Месяц закрыт ✓'); T.rep(); });
 }
 async function reopenMonth(m) {
@@ -3906,14 +4023,19 @@ function closingsHtml(list) {
   return `<div class="card"><b>✅ Закрытие смен</b>` + (list.map(x => `<div class="item flex"><div class="grow">${x.day.split('-').reverse().join('.')} · ${esc(shopName(x.shop_id))}<br><small class="muted">учёт ${fmt(x.expected)} · факт ${fmt(x.actual)}${x.note ? ' · ' + esc(x.note) : ''}</small></div>
     <b class="${+x.diff ? (+x.diff < 0 ? 'err' : 'ok') : ''}">${+x.diff > 0 ? '+' : ''}${fmt(x.diff)}</b></div>`).join('') || '<p class="muted">Закрытий пока нет</p>') + '</div>';
 }
-function cashClose(shop, expected, day) {
+// сколько должно быть в кассе на конец дня: берём с сервера в момент закрытия, а не с открытой раньше страницы
+const cashExp = async (shop, day) => { const r = (await q(sb.rpc('cash_report', {p_from: day, p_to: day}))).find(x => x.shop_id === shop) || {}; return Math.round((+r.expected || 0) * 100) / 100; };
+async function cashClose(shop, day, val) {
+  const expected = await run(() => cashExp(shop, day)); if (expected === undefined) return;
   modal(`<h3>✅ Закрытие кассы</h3><p>${esc(shopName(shop))} · ${day.split('-').reverse().join('.')}</p><p>По учёту в кассе: <b>${fmt(expected)}</b></p>
-  <label>Фактически в кассе, ₸</label><input id="ccA" inputmode="decimal" oninput="$('#ccD').textContent='Расхождение: '+fmt(num(this.value)-${Number(expected)})">
+  <label>Фактически в кассе, ₸</label><input id="ccA" inputmode="decimal" value="${esc(val ?? '')}" oninput="$('#ccD').textContent='Расхождение: '+fmt(num(this.value)-${Number(expected)})">
   <p id="ccD" class="muted"></p><label>Комментарий</label><input id="ccN"><button class="btn" onclick="cashCloseSave('${shop}',${Number(expected)},'${day}')">Сохранить</button>`);
 }
 async function cashCloseSave(shop, expected, day) {
   const a = $('#ccA').value; if (String(a).trim() === '') return toast('Введите сумму', true);
   await run(async () => {
+    const now = await cashExp(shop, day);
+    if (Math.abs(now - expected) > 0.5) { toast('Пока окно было открыто, в кассе прошла операция. По учёту теперь ' + fmt(now) + '. Проверьте и сохраните ещё раз', true); return cashClose(shop, day, a); }
     await q(sb.from('cash_closings').upsert({shop_id: shop, day, expected, actual: num(a), diff: num(a) - expected, note: $('#ccN').value.trim() || null}, {onConflict: 'shop_id,day'}));
     closeModal(); toast('Смена закрыта ✓'); T.cash();
   });
@@ -4119,16 +4241,18 @@ function debounce(f, ms) { let t; const d = (...a) => { clearTimeout(t); t = set
 const psearchD = debounce((...a) => psearch(...a), 180), prodListD = debounce((...a) => prodList(...a), 180), clientListRenderD = debounce((...a) => clientListRender(...a), 180);
 // вернулись в приложение — тихо обновляем остатки (без перерисовки экрана с вводом)
 let _lastVis = Date.now();
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden || !S.me || Date.now() - _lastVis < 20000) return;
+function quietRefresh(gap) {
+  if (document.hidden || !S.me || !S.me.role || S.offline || S.offlineBoot || _busy.size || Date.now() - _lastVis < gap) return;
   _lastVis = Date.now();
   refreshStock().then(() => {
     if ($('#modal').className === 'open') return;
     if (S.tab === 'stock' && $('#res')) stockList(($('#qs') || {}).value || '');
     else if (['sale', 'move'].includes(S.tab) && $('#qs') && $('#res')) psearch($('#qs').value || '', S.tab);
   }).catch(() => {});
-});
-guardOnce(['doReassign', 'saveMethod', 'delMethod', 'impApply', 'cntSave', 'cntConfirm', 'woSave', 'closeMonth', 'reopenMonth', 'payOut', 'cashCloseSave', 'mailingSend']);
+}
+document.addEventListener('visibilitychange', () => quietRefresh(20000));
+setInterval(() => quietRefresh(80000), 90000);   // открытая касса сама видит продажи и брони с других устройств
+guardOnce(['doReassign', 'saveMethod', 'delMethod', 'impApply', 'cntSave', 'cntConfirm', 'closeMonth', 'reopenMonth', 'payOut', 'cashCloseSave', 'mailingSend']);
 
 
 // горячие клавиши (ПК)
@@ -4236,7 +4360,7 @@ function npadSet(m) { try { if (m) localStorage.setItem('btq_npad', m); else loc
     else if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); const t = T0; npadClose(); try { t.blur(); } catch (x) {} }
   }, true);
 })();
-const APP_VER = 109;
+const APP_VER = 110;
 // проверка версии: если на сайте sw.js новее, чем эта страница, — один раз открываем страницу по адресу с номером версии (обход старой копии в CDN)
 try { fetch('sw.js?t=' + Date.now(), {cache: 'no-store'}).then(r => r.text()).then(t => {
   const m = /boutique-v(\d+)/.exec(t), v = m ? +m[1] : 0, k = 'btq_verjump_' + v;
